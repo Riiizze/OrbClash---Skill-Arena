@@ -1,0 +1,2600 @@
+/* =========================================================
+   ORBCLASH: SKILL ARENA
+   Integrated Main Menu + Story Mode + Shop + Arena + Power-ups
+   HTML5 Canvas / Vanilla JavaScript
+========================================================= */
+"use strict";
+
+/* =========================================================
+   1. DOM, CANVAS, AND CONSTANTS
+========================================================= */
+const WIDTH = 960;
+const HEIGHT = 540;
+const BALL_RADIUS = 26;
+const SAVE_KEY = "orbclash_save_v2";
+const LEGACY_SAVE_KEY = "orbclash_shop_data";
+
+const menuCanvas = document.getElementById("gameCanvas");
+const menuCtx = menuCanvas.getContext("2d");
+const battleCanvas = document.getElementById("battleCanvas");
+const battleCtx = battleCanvas.getContext("2d");
+
+const screens = {
+    main: document.getElementById("mainMenu"),
+    story: document.getElementById("storyMenu"),
+    settings: document.getElementById("settingsMenu"),
+    shop: document.getElementById("shopMenu"),
+    gameplay: document.getElementById("gameplayMenu")
+};
+
+let musicEngine = null;
+let sceneTransitionTimer = null;
+let sceneTransitionToken = 0;
+
+function showScreen(target) {
+    const screen = typeof target === "string" ? document.getElementById(target) : target;
+    if (!screen) return;
+
+    const currentScreen = document.querySelector(".screen.active");
+    if (currentScreen === screen) return;
+
+    // Menu, Story, Shop, and Settings share the same musical theme.
+    // Arena uses a faster arrangement of that same theme.
+    if (musicEngine) musicEngine.setMode(screen.id === "gameplayMenu" ? "arena" : "menu");
+
+    const loader = document.getElementById("sceneLoader");
+    if (!loader) {
+        document.querySelectorAll(".screen").forEach(item => item.classList.remove("active"));
+        screen.classList.add("active");
+        return;
+    }
+
+    const labels = {
+        mainMenu: "RETURNING TO MAIN MENU",
+        storyMenu: "LOADING STORY MODE",
+        settingsMenu: "OPENING SETTINGS",
+        shopMenu: "ENTERING SKILL BALL SHOP",
+        gameplayMenu: "PREPARING BATTLE ARENA"
+    };
+    const label = document.getElementById("loadingLabel");
+    if (label) label.textContent = labels[screen.id] || "LOADING SCENE";
+
+    const token = ++sceneTransitionToken;
+    if (sceneTransitionTimer) clearTimeout(sceneTransitionTimer);
+    loader.classList.remove("is-revealing");
+    loader.classList.add("is-visible");
+
+    // A short branded loading overlay is used for every actual scene change.
+    sceneTransitionTimer = setTimeout(() => {
+        if (token !== sceneTransitionToken) return;
+        document.querySelectorAll(".screen").forEach(item => item.classList.remove("active"));
+        screen.classList.add("active");
+        loader.classList.add("is-revealing");
+        sceneTransitionTimer = setTimeout(() => {
+            if (token !== sceneTransitionToken) return;
+            loader.classList.remove("is-visible", "is-revealing");
+        }, 280);
+    }, 480);
+}
+
+function clamp(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+}
+
+function randomBetween(min, max) {
+    return min + Math.random() * (max - min);
+}
+
+
+/* =========================================================
+   1A. ORBCLASH MUSIC ENGINE (MP3 BGM + WEB AUDIO FALLBACK)
+   - Menu / Lobby / Story / Shop / Settings: assets/bgm/lobby.mp3
+   - Battle Arena: assets/bgm/arena.mp3
+   Audio begins after the first user interaction (browser autoplay policy).
+========================================================= */
+function createMusicEngine() {
+    const BGM_SRCS = {
+        menu: "assets/bgm/lobby.mp3",
+        arena: "assets/bgm/arena.mp3"
+    };
+    const BGM_GAIN_SCALE = 0.65;
+
+    let currentMode = "menu";
+    let isUnlocked = false;
+    let savedVolume = getInitialMusicVolume();
+    let activeMode = null;
+    let fadeTimer = null;
+
+    // HTMLAudioElement streams large MP3 BGMs immediately without decode delay
+    // and works cleanly on both HTTP/Live Server and local file:// opens.
+    const tracks = {};
+    const failedTracks = {};
+
+    // Procedural fallback state (only used if MP3 BGM fails to load).
+    let context = null;
+    let masterGain = null;
+    let activeTrackGain = null;
+    let scheduler = null;
+    let stepIndex = 0;
+    let nextStepTime = 0;
+    let noiseBuffer = null;
+
+    const progression = [
+        { root: 45, notes: [57, 60, 64, 69] },
+        { root: 41, notes: [53, 57, 60, 65] },
+        { root: 36, notes: [48, 52, 55, 60] },
+        { root: 43, notes: [55, 59, 62, 67] }
+    ];
+    const menuPattern = [0, 2, 1, 2, 3, 2, 1, 2];
+    const arenaPattern = [0, 2, 3, 2, 1, 2, 3, 2];
+
+    function getInitialMusicVolume() {
+        const raw = localStorage.getItem("orbclashMusic");
+        const value = raw === null ? 70 : Number(raw);
+        return Number.isFinite(value) ? clamp(value, 0, 100) : 70;
+    }
+
+    function targetAudioVolume() {
+        return clamp((savedVolume / 100) * BGM_GAIN_SCALE, 0, 1);
+    }
+
+    function ensureTrack(mode) {
+        if (tracks[mode]) return tracks[mode];
+        const audio = new Audio(BGM_SRCS[mode]);
+        audio.loop = true;
+        audio.preload = "auto";
+        audio.volume = 0;
+        audio.addEventListener("error", () => {
+            failedTracks[mode] = true;
+            if (isUnlocked && currentMode === mode) startFallbackSynth(mode);
+        });
+        tracks[mode] = audio;
+        return audio;
+    }
+
+    function midiToHz(note) {
+        return 440 * Math.pow(2, (note - 69) / 12);
+    }
+
+    function setupSynth() {
+        if (context) return true;
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) return false;
+        context = new AudioContextClass();
+        masterGain = context.createGain();
+        masterGain.gain.value = (savedVolume / 100) * 0.55;
+        masterGain.connect(context.destination);
+        noiseBuffer = context.createBuffer(1, context.sampleRate, context.sampleRate);
+        const data = noiseBuffer.getChannelData(0);
+        for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+        return true;
+    }
+
+    function playTone(frequency, startAt, duration, volume, waveform, destination, cutoff = 4200) {
+        if (!context || !destination) return;
+        const oscillator = context.createOscillator();
+        const filter = context.createBiquadFilter();
+        const envelope = context.createGain();
+        oscillator.type = waveform;
+        oscillator.frequency.setValueAtTime(frequency, startAt);
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(cutoff, startAt);
+        envelope.gain.setValueAtTime(0.0001, startAt);
+        envelope.gain.exponentialRampToValueAtTime(Math.max(0.0002, volume), startAt + 0.025);
+        envelope.gain.setValueAtTime(Math.max(0.0002, volume), startAt + Math.max(0.03, duration * 0.58));
+        envelope.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
+        oscillator.connect(filter);
+        filter.connect(envelope);
+        envelope.connect(destination);
+        oscillator.start(startAt);
+        oscillator.stop(startAt + duration + 0.035);
+    }
+
+    function playNoise(startAt, duration, volume, highpassHz, destination) {
+        if (!context || !noiseBuffer || !destination) return;
+        const source = context.createBufferSource();
+        const filter = context.createBiquadFilter();
+        const envelope = context.createGain();
+        source.buffer = noiseBuffer;
+        filter.type = "highpass";
+        filter.frequency.setValueAtTime(highpassHz, startAt);
+        envelope.gain.setValueAtTime(0.0001, startAt);
+        envelope.gain.exponentialRampToValueAtTime(Math.max(0.0002, volume), startAt + 0.008);
+        envelope.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
+        source.connect(filter);
+        filter.connect(envelope);
+        envelope.connect(destination);
+        source.start(startAt);
+        source.stop(startAt + duration + 0.02);
+    }
+
+    function playKick(startAt, destination, volume = 0.075) {
+        if (!context) return;
+        const oscillator = context.createOscillator();
+        const envelope = context.createGain();
+        oscillator.type = "sine";
+        oscillator.frequency.setValueAtTime(115, startAt);
+        oscillator.frequency.exponentialRampToValueAtTime(48, startAt + 0.13);
+        envelope.gain.setValueAtTime(volume, startAt);
+        envelope.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.16);
+        oscillator.connect(envelope);
+        envelope.connect(destination);
+        oscillator.start(startAt);
+        oscillator.stop(startAt + 0.18);
+    }
+
+    function scheduleMusicStep(step, time, mode, destination, beatDuration) {
+        const chordIndex = Math.floor(step / 8) % progression.length;
+        const position = step % 8;
+        const chord = progression[chordIndex];
+        const duration = beatDuration * (mode === "menu" ? 0.92 : 0.72);
+
+        if (mode === "menu") {
+            if (position === 0) {
+                chord.notes.forEach((note, index) => {
+                    playTone(midiToHz(note - 12), time, beatDuration * 7.4, 0.028 + (index === 0 ? 0.008 : 0), "sine", destination, 1100);
+                });
+            }
+            const note = chord.notes[menuPattern[position]] + 12;
+            playTone(midiToHz(note), time, duration, 0.060, "triangle", destination, 2600);
+            if (position === 4) playTone(midiToHz(chord.notes[2] + 24), time, beatDuration * 1.7, 0.020, "sine", destination, 3800);
+            return;
+        }
+
+        if (position === 0) {
+            chord.notes.slice(0, 3).forEach(note => {
+                playTone(midiToHz(note - 12), time, beatDuration * 7.2, 0.022, "sawtooth", destination, 900);
+            });
+        }
+        const melodyNote = chord.notes[arenaPattern[position]] + 12;
+        playTone(midiToHz(melodyNote), time, duration, 0.060, "triangle", destination, 3400);
+        if (position === 0 || position === 4) {
+            playTone(midiToHz(chord.root), time, beatDuration * 1.25, 0.070, "triangle", destination, 500);
+            playKick(time, destination, 0.078);
+        }
+        if (position === 2 || position === 6) playNoise(time, 0.12, 0.034, 1500, destination);
+        if (position % 2 === 1) playNoise(time, 0.035, 0.012, 6500, destination);
+    }
+
+    function stopFallbackSynth() {
+        if (scheduler) clearInterval(scheduler);
+        scheduler = null;
+        if (activeTrackGain && context) {
+            const oldGain = activeTrackGain;
+            activeTrackGain = null;
+            oldGain.gain.cancelScheduledValues(context.currentTime);
+            oldGain.gain.setValueAtTime(Math.max(0.0001, oldGain.gain.value), context.currentTime);
+            oldGain.gain.linearRampToValueAtTime(0.0001, context.currentTime + 0.25);
+            setTimeout(() => { try { oldGain.disconnect(); } catch (_) {} }, 320);
+        }
+    }
+
+    function startFallbackSynth(mode) {
+        if (!setupSynth() || !isUnlocked) return;
+        if (context.state === "suspended") context.resume().catch(() => {});
+        stopFallbackSynth();
+
+        const trackGain = context.createGain();
+        trackGain.gain.setValueAtTime(0.0001, context.currentTime);
+        trackGain.gain.linearRampToValueAtTime(1, context.currentTime + 0.6);
+        trackGain.connect(masterGain);
+        activeTrackGain = trackGain;
+
+        const bpm = mode === "arena" ? 112 : 88;
+        const beatDuration = 60 / bpm / 2;
+        stepIndex = 0;
+        nextStepTime = context.currentTime + 0.08;
+
+        scheduler = setInterval(() => {
+            if (!context || context.state !== "running") return;
+            while (nextStepTime < context.currentTime + 0.22) {
+                scheduleMusicStep(stepIndex, nextStepTime, mode, trackGain, beatDuration);
+                nextStepTime += beatDuration;
+                stepIndex++;
+            }
+        }, 70);
+    }
+
+    function startTrack(mode) {
+        if (!isUnlocked) return;
+        if (failedTracks[mode]) {
+            startFallbackSynth(mode);
+            return;
+        }
+        stopFallbackSynth();
+
+        const nextAudio = ensureTrack(mode);
+        const prevMode = mode === "arena" ? "menu" : "arena";
+        const prevAudio = tracks[prevMode];
+        activeMode = mode;
+
+        if (nextAudio.paused) {
+            nextAudio.currentTime = 0;
+            nextAudio.volume = 0;
+            nextAudio.play().catch(() => {
+                // Retry fallback only if the file actually errored.
+                if (failedTracks[mode]) startFallbackSynth(mode);
+            });
+        }
+
+        if (fadeTimer) clearInterval(fadeTimer);
+        fadeTimer = setInterval(() => {
+            const target = targetAudioVolume();
+            const step = 0.08;
+            let done = true;
+
+            if (prevAudio && !prevAudio.paused) {
+                if (prevAudio.volume > step) {
+                    prevAudio.volume = Math.max(0, prevAudio.volume - step);
+                    done = false;
+                } else {
+                    prevAudio.volume = 0;
+                    prevAudio.pause();
+                }
+            }
+
+            if (nextAudio) {
+                if (Math.abs(nextAudio.volume - target) > 0.02) {
+                    const dir = nextAudio.volume < target ? 1 : -1;
+                    nextAudio.volume = clamp(nextAudio.volume + dir * step, 0, 1);
+                    done = false;
+                } else {
+                    nextAudio.volume = target;
+                }
+            }
+
+            if (done) {
+                clearInterval(fadeTimer);
+                fadeTimer = null;
+            }
+        }, 35);
+    }
+
+    // Eagerly prepare both BGM audio elements so mode switches are instant.
+    ensureTrack("menu");
+    ensureTrack("arena");
+
+    return {
+        unlock() {
+            isUnlocked = true;
+            if (activeMode !== currentMode) startTrack(currentMode);
+            else {
+                const current = ensureTrack(currentMode);
+                if (current.paused && !failedTracks[currentMode]) startTrack(currentMode);
+            }
+        },
+        setMode(mode) {
+            const nextMode = mode === "arena" ? "arena" : "menu";
+            if (currentMode === nextMode && activeMode === nextMode) return;
+            currentMode = nextMode;
+            if (isUnlocked) startTrack(currentMode);
+        },
+        setVolume(value) {
+            savedVolume = clamp(Number(value) || 0, 0, 100);
+            const activeAudio = tracks[activeMode || currentMode];
+            if (activeAudio && !activeAudio.paused && !fadeTimer) {
+                activeAudio.volume = targetAudioVolume();
+            }
+            if (masterGain && context) {
+                masterGain.gain.setTargetAtTime((savedVolume / 100) * 0.55, context.currentTime, 0.06);
+            }
+        }
+    };
+}
+
+musicEngine = createMusicEngine();
+
+/* =========================================================
+   1B. ORBCLASH SFX ENGINE (MP3 ASSETS + WEB AUDIO SYNTHESIS)
+   Uses custom MP3 assets from assets/sfx/ for UI, collisions,
+   skills, and pickups, with Web Audio synthesis for remaining GDD cues.
+========================================================= */
+function createSfxEngine() {
+    let context = null;
+    let masterGain = null;
+    let noiseBuffer = null;
+    let isUnlocked = false;
+    let preloadStarted = false;
+    let savedVolume = getInitialSfxVolume();
+
+    const SFX_CLIPS = {
+        buttonClick: { src: "assets/sfx/button-click.mp3", gain: 0.72, maxDuration: 0.75, fadeOut: 0.15, cooldown: 0.06 },
+        buttonConfirm: { src: "assets/sfx/button-confirm.mp3", gain: 0.72, maxDuration: 1.35, fadeOut: 0.35, cooldown: 0.1 },
+        wallBounce: { src: "assets/sfx/collision-wall.mp3", gain: 0.65, maxDuration: 0.45, fadeOut: 0.1, cooldown: 0.065 },
+        ballClash: { src: "assets/sfx/collision-ball.mp3", gain: 0.72, maxDuration: 0.65, fadeOut: 0.18, cooldown: 0.09 },
+        bumperBoing: { src: "assets/sfx/bumper-boing.mp3", gain: 0.75, maxDuration: 1.05, fadeOut: 0.25, cooldown: 0.1 },
+        destroy: { src: "assets/sfx/destroy.mp3", gain: 0.8, maxDuration: 1.2, fadeOut: 0.2, cooldown: 0.2 },
+        eatApple: { src: "assets/sfx/eat-apple.mp3", gain: 0.75, maxDuration: 1.25, fadeOut: 0.2, cooldown: 0.12 },
+        fireball: { src: "assets/sfx/fireball.mp3", gain: 0.78, maxDuration: 1.7, fadeOut: 0.3, cooldown: 0.22 },
+        freeze: { src: "assets/sfx/freeze.mp3", gain: 0.72, maxDuration: 1.75, fadeOut: 0.4, cooldown: 0.22 },
+        laser: { src: "assets/sfx/laser.mp3", gain: 0.56, maxDuration: 1.15, fadeOut: 0.35, cooldown: 0.35 },
+        powerup: { src: "assets/sfx/powerup.mp3", gain: 0.65, maxDuration: 1.9, fadeOut: 0.45, cooldown: 0.18 },
+        shield: { src: "assets/sfx/shield.mp3", gain: 0.8, maxDuration: 0.9, fadeOut: 0.15, cooldown: 0.16 },
+        sword: { src: "assets/sfx/sword.mp3", gain: 0.78, maxDuration: 1.1, fadeOut: 0.2, cooldown: 0.2 }
+    };
+
+    const decodedBuffers = {};
+    const lastPlayedAt = {};
+    const fallbackPools = {};
+
+    function getInitialSfxVolume() {
+        const raw = localStorage.getItem("orbclashSFX");
+        const value = raw === null ? 80 : Number(raw);
+        return Number.isFinite(value) ? clamp(value, 0, 100) : 80;
+    }
+
+    function setup() {
+        if (context) return true;
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) return false;
+
+        context = new AudioContextClass();
+        masterGain = context.createGain();
+        masterGain.gain.value = savedVolume / 100;
+        masterGain.connect(context.destination);
+
+        noiseBuffer = context.createBuffer(1, context.sampleRate, context.sampleRate);
+        const data = noiseBuffer.getChannelData(0);
+        for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+        return true;
+    }
+
+    function preloadClips() {
+        if (preloadStarted || !context) return;
+        preloadStarted = true;
+        Object.entries(SFX_CLIPS).forEach(([key, clip]) => {
+            fetch(clip.src)
+                .then(response => {
+                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    return response.arrayBuffer();
+                })
+                .then(buffer => context.decodeAudioData(buffer))
+                .then(decoded => { decodedBuffers[key] = decoded; })
+                .catch(() => {
+                    // Keep HTMLAudio fallback ready when running from file:// or restricted origins.
+                });
+        });
+    }
+
+    function canTrigger(key, cooldownSec) {
+        const now = performance.now() / 1000;
+        if (now - (lastPlayedAt[key] || 0) < cooldownSec) return false;
+        lastPlayedAt[key] = now;
+        return true;
+    }
+
+    function playFallbackHtmlAudio(key, clip, volumeScale = 1) {
+        if (savedVolume <= 0) return;
+        try {
+            const pool = fallbackPools[key] || (fallbackPools[key] = []);
+            let audio = pool.find(item => item.paused || item.ended);
+            if (!audio && pool.length < 3) {
+                audio = new Audio(clip.src);
+                audio.preload = "auto";
+                pool.push(audio);
+            }
+            if (!audio) audio = pool[0];
+            audio.currentTime = 0;
+            audio.volume = clamp((savedVolume / 100) * clip.gain * volumeScale, 0, 1);
+            audio.play().catch(() => {});
+            if (clip.maxDuration > 0 && clip.maxDuration < 3) {
+                clearTimeout(audio._stopTimer);
+                audio._stopTimer = setTimeout(() => {
+                    try { audio.pause(); audio.currentTime = 0; } catch (_) {}
+                }, clip.maxDuration * 1000);
+            }
+        } catch (_) {}
+    }
+
+    function playClip(key, options = {}) {
+        const clip = SFX_CLIPS[key];
+        if (!clip || savedVolume <= 0) return;
+        if (!canTrigger(key, options.cooldown ?? clip.cooldown)) return;
+
+        const volumeScale = options.volume ?? 1;
+        if (!context || !masterGain || !decodedBuffers[key]) {
+            playFallbackHtmlAudio(key, clip, volumeScale);
+            return;
+        }
+        if (context.state === "suspended") context.resume().catch(() => {});
+
+        const buffer = decodedBuffers[key];
+        const source = context.createBufferSource();
+        const gainNode = context.createGain();
+        source.buffer = buffer;
+
+        const now = context.currentTime;
+        const duration = Math.min(buffer.duration, clip.maxDuration || buffer.duration);
+        const fadeOut = Math.min(clip.fadeOut || 0.12, duration * 0.45);
+        const peakGain = clamp(clip.gain * volumeScale, 0.01, 1.15);
+
+        gainNode.gain.setValueAtTime(peakGain, now);
+        if (duration > fadeOut + 0.02) {
+            gainNode.gain.setValueAtTime(peakGain, now + duration - fadeOut);
+        }
+        gainNode.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+        source.connect(gainNode);
+        gainNode.connect(masterGain);
+        source.start(now);
+        source.stop(now + duration + 0.03);
+    }
+
+    function playTone(freqStart, freqEnd, duration, volume, type = "sine", delay = 0) {
+        if (!context || !masterGain || savedVolume <= 0) return;
+        const now = context.currentTime + delay;
+        const osc = context.createOscillator();
+        const gain = context.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(Math.max(20, freqStart), now);
+        if (freqEnd && freqEnd !== freqStart) {
+            osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + duration);
+        }
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(volume, now + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+        osc.connect(gain);
+        gain.connect(masterGain);
+        osc.start(now);
+        osc.stop(now + duration + 0.025);
+    }
+
+    function playNoiseBurst(duration, volume, filterType, freqStart, freqEnd, q = 1.4, delay = 0) {
+        if (!context || !masterGain || !noiseBuffer || savedVolume <= 0) return;
+        const now = context.currentTime + delay;
+        const source = context.createBufferSource();
+        const filter = context.createBiquadFilter();
+        const gain = context.createGain();
+        source.buffer = noiseBuffer;
+        filter.type = filterType;
+        filter.Q.value = q;
+        filter.frequency.setValueAtTime(freqStart, now);
+        if (freqEnd && freqEnd !== freqStart) {
+            filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), now + duration);
+        }
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(volume, now + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+        source.connect(filter);
+        filter.connect(gain);
+        gain.connect(masterGain);
+        source.start(now);
+        source.stop(now + duration + 0.025);
+    }
+
+    function playSynth(key, options = {}) {
+        if (savedVolume <= 0) return;
+        if (!isUnlocked) return;
+        if (!setup()) return;
+        if (context.state === "suspended") context.resume().catch(() => {});
+
+        switch (key) {
+            case "spikeHit": {
+                if (!canTrigger("spikeHit", 0.14)) return;
+                playTone(145, 48, 0.18, 0.34, "sawtooth");
+                playNoiseBurst(0.14, 0.25, "bandpass", 1400, 320, 1.2);
+                break;
+            }
+            case "voltStun": {
+                if (!canTrigger("voltStun", 0.18)) return;
+                playTone(980, 420, 0.09, 0.24, "sawtooth");
+                playTone(1350, 620, 0.11, 0.2, "square", 0.045);
+                playNoiseBurst(0.18, 0.22, "highpass", 2400, 4800, 1.5);
+                break;
+            }
+            case "blazeBurst": {
+                if (!canTrigger("blazeBurst", 0.22)) return;
+                playNoiseBurst(0.32, 0.26, "bandpass", 950, 260, 1.1);
+                playTone(190, 82, 0.24, 0.22, "sawtooth");
+                break;
+            }
+            case "webTrap": {
+                if (!canTrigger("webTrap", 0.16)) return;
+                playTone(540, 240, 0.1, 0.2, "triangle");
+                playNoiseBurst(0.09, 0.15, "bandpass", 2600, 1200, 2.5);
+                break;
+            }
+            case "vampireDrain": {
+                if (!canTrigger("vampireDrain", 0.18)) return;
+                playTone(390, 145, 0.24, 0.26, "sine");
+                playTone(590, 220, 0.2, 0.16, "triangle", 0.05);
+                break;
+            }
+            case "arcaneCast": {
+                if (!canTrigger("arcaneCast", 0.16)) return;
+                playTone(460, 880, 0.14, 0.18, "sine");
+                playTone(690, 1120, 0.12, 0.11, "triangle", 0.03);
+                break;
+            }
+            case "coin": {
+                if (!canTrigger("coin", 0.08)) return;
+                playTone(987.77, 987.77, 0.09, 0.26, "sine", 0);
+                playTone(1318.51, 1318.51, 0.24, 0.28, "triangle", 0.07);
+                playTone(1975.53, 1975.53, 0.18, 0.12, "sine", 0.11);
+                break;
+            }
+            case "aimTick": {
+                if (!canTrigger("aimTick", 0.25)) return;
+                const urgent = !!options.urgent;
+                playTone(urgent ? 1240 : 880, urgent ? 920 : 720, 0.045, urgent ? 0.2 : 0.11, "triangle");
+                break;
+            }
+            case "launchWhoosh": {
+                if (!canTrigger("launchWhoosh", 0.18)) return;
+                playNoiseBurst(0.28, 0.28, "bandpass", 360, 1750, 1.4);
+                playTone(210, 520, 0.18, 0.18, "sine");
+                break;
+            }
+            case "equip": {
+                if (!canTrigger("equip", 0.08)) return;
+                playTone(523.25, 783.99, 0.11, 0.18, "triangle");
+                break;
+            }
+            case "suddenDeath": {
+                if (!canTrigger("suddenDeath", 0.5)) return;
+                playTone(620, 620, 0.11, 0.25, "sawtooth", 0);
+                playTone(880, 880, 0.16, 0.25, "sawtooth", 0.14);
+                break;
+            }
+            case "victory": {
+                if (!canTrigger("victory", 0.4)) return;
+                [523.25, 659.25, 783.99, 1046.5].forEach((hz, idx) => {
+                    playTone(hz, hz, 0.22, 0.24, "triangle", idx * 0.09);
+                });
+                break;
+            }
+            case "defeat": {
+                if (!canTrigger("defeat", 0.4)) return;
+                [392.0, 349.23, 293.66].forEach((hz, idx) => {
+                    playTone(hz, hz * 0.94, 0.26, 0.24, "sawtooth", idx * 0.13);
+                });
+                break;
+            }
+        }
+    }
+
+    return {
+        unlock() {
+            if (!setup()) return;
+            isUnlocked = true;
+            if (context.state === "suspended") context.resume().catch(() => {});
+            preloadClips();
+        },
+        setVolume(value) {
+            savedVolume = clamp(Number(value) || 0, 0, 100);
+            if (masterGain && context) {
+                masterGain.gain.setTargetAtTime(savedVolume / 100, context.currentTime, 0.04);
+            }
+        },
+        play(key, options = {}) {
+            if (SFX_CLIPS[key]) playClip(key, options);
+            else playSynth(key, options);
+        }
+    };
+}
+
+const sfxEngine = createSfxEngine();
+const unlockOrbClashAudio = () => {
+    musicEngine.unlock();
+    sfxEngine.unlock();
+};
+document.addEventListener("pointerdown", unlockOrbClashAudio, { once: true });
+document.addEventListener("keydown", unlockOrbClashAudio, { once: true });
+
+/* =========================================================
+   2. GAME DATA FROM THE GDD
+========================================================= */
+const BALLS = [
+    { id: "normal", name: "Normal Ball", hp: 100, price: 0, color: "#a7b0bd", icon: "⚪", role: "Normal", skill: "Tidak Ada", description: "Bola dasar tanpa skill khusus." },
+    { id: "web", name: "Web Ball", hp: 100, price: 50, color: "#e5e7eb", icon: "🕸️", role: "Control / Trap", skill: "Ricochet Web Trap", description: "Setelah 2 pantulan dinding, membuat jaring selama 3 detik. Lawan yang menyentuhnya terikat dan menerima 2 damage/detik." },
+    { id: "apple", name: "Apple Ball", hp: 110, price: 60, color: "#ef4444", icon: "🍎", role: "Sustain / Trap", skill: "Random Apple Spawn", description: "Memunculkan maksimal 2 apel setiap 3 detik. Diambil sendiri: +6 HP; diambil lawan: -6 HP." },
+    { id: "volt", name: "Volt Ball", hp: 85, price: 80, color: "#facc15", icon: "⚡", role: "Speed / Stun", skill: "Electric Stun", description: "Saat menabrak lawan: stun 0,85 detik dan damage listrik 3/detik selama 3 detik. Cooldown 3 detik." },
+    { id: "blaze", name: "Blaze Ball", hp: 95, price: 100, color: "#f97316", icon: "🔥", role: "DoT / Area", skill: "Fire Spiral & Burn", description: "Spiral api aktif 4 detik. Lawan di sekitar terkena 4 damage dan Burn 1 damage/detik selama 2 detik." },
+    { id: "bastion", name: "Bastion Ball", hp: 130, price: 120, color: "#64748b", icon: "🛡️", role: "Tank", skill: "Iron Bulwark", description: "Mendapat shield 15 damage setiap 6 detik. Shield menyerap damage sebelum HP berkurang." },
+    { id: "vampire", name: "Vampire Ball", hp: 95, price: 150, color: "#991b1b", icon: "🩸", role: "Lifesteal", skill: "Crimson Life Drain", description: "Setiap tabrakan memulihkan 50% dari damage HP yang berhasil diberikan kepada lawan." },
+    { id: "frost", name: "Frost Ball", hp: 100, price: 180, color: "#38bdf8", icon: "❄️", role: "Control / Burst", skill: "Cryo Freeze", description: "Membekukan lawan 4,5 detik dengan 1 damage/detik. Serangan ke target yang masih beku memberi bonus 6 damage." },
+    { id: "laser", name: "Laser Ball", hp: 95, price: 210, color: "#ec4899", icon: "🔴", role: "Hazard", skill: "Prism Laser Beam", description: "Setiap pantulan dinding meninggalkan laser selama 2,5 detik. Lawan yang melintasinya terkena 5 damage." },
+    { id: "arcane", name: "Arcane Staff Ball", hp: 90, price: 250, color: "#8b5cf6", icon: "🪄", role: "Ranged Caster", skill: "Homing Fireball", description: "Menembakkan Homing Fireball setiap 3 detik. Proyektil mengejar lawan dan memberi 5 damage." },
+    { id: "greatsword", name: "GreatSword Ball", hp: 95, price: 300, color: "#94a3b8", icon: "⚔️", role: "Melee Orbit", skill: "GreatSword Orbit", description: "Pedang berputar mengelilingi bola. Bilah yang mengenai lawan memberi 5 damage." }
+];
+
+const BALL_SKIN_SPECS = {
+    web: { src: "assets/balls/web.png", scale: 1.03 },
+    apple: { src: "assets/balls/apple.png", scale: 1.38 },
+    volt: { src: "assets/balls/volt.png", scale: 1.03 },
+    blaze: { src: "assets/balls/blaze.png", scale: 1.03 },
+    bastion: { src: "assets/balls/bastion.png", scale: 1.03 },
+    vampire: { src: "assets/balls/vampire.png", scale: 1.03 },
+    frost: { src: "assets/balls/frost.png", scale: 1.08 },
+    laser: { src: "assets/balls/laser.png", scale: 1.03 },
+    arcane: { src: "assets/balls/arcane.png", scale: 1.03 },
+    greatsword: { src: "assets/balls/greatsword.png", scale: 1.09 }
+};
+
+const SKILL_SPRITE_SRCS = {
+    web: "assets/skills/web.png",
+    apple: "assets/skills/apple.png",
+    volt: "assets/skills/volt.png",
+    blaze: "assets/skills/blaze.png",
+    bastion: "assets/skills/bastion.png",
+    vampire: "assets/skills/vampire.png",
+    frost: "assets/skills/frost.png",
+    laser: "assets/skills/laser.png",
+    fireball: "assets/skills/fireball.png",
+    greatsword: "assets/skills/greatsword.png"
+};
+
+function loadSpriteImage(src) {
+    const img = new Image();
+    img.decoding = "async";
+    img.src = src;
+    return img;
+}
+
+function isSpriteReady(img) {
+    return !!img && img.complete && img.naturalWidth > 0;
+}
+
+const BALL_SKIN_IMAGES = Object.fromEntries(
+    Object.entries(BALL_SKIN_SPECS).map(([id, spec]) => [id, loadSpriteImage(spec.src)])
+);
+const SKILL_EFFECT_IMAGES = Object.fromEntries(
+    Object.entries(SKILL_SPRITE_SRCS).map(([id, src]) => [id, loadSpriteImage(src)])
+);
+
+const STAGES = {
+    1: { title: "CLASSIC EMPTY ARENA", subtitle: "Normal Ball vs Normal Ball", ai: ["normal"], reward: 60, replay: 25, background: "#111f32" },
+    2: { title: "WALL BARRIER ARENA", subtitle: "AI Volt / Blaze", ai: ["volt", "blaze"], reward: 90, replay: 40, background: "#111f32" },
+    3: { title: "PINBALL & SPIKE ARENA", subtitle: "AI Bastion / Vampire", ai: ["bastion", "vampire"], reward: 130, replay: 60, background: "#111f32" },
+    4: { title: "SHIFTING TRAP ARENA", subtitle: "AI Laser / Frost", ai: ["laser", "frost"], reward: 180, replay: 85, background: "#111f32" },
+    5: { title: "GRAND BOSS ARENA", subtitle: "Boss GreatSword / Arcane · Best of 3", ai: ["greatsword", "arcane"], reward: 260, replay: 120, background: "#111f32" }
+};
+
+const POWERUPS = {
+    shield: { id: "shield", name: "KEBAL", icon: "🛡️", color: "#38bdf8", duration: 5.5, description: "Kebal dari damage tabrakan dan obstacle selama 5,5 detik." },
+    clash: { id: "clash", name: "CLASH BOOST", icon: "⚡", color: "#facc15", duration: 5, description: "Kecepatan +40%; memenangkan tabrakan melawan bola tanpa efek ini." },
+    phase: { id: "phase", name: "PHASE", icon: "👻", color: "#c084fc", duration: 3.5, description: "Menembus lawan dan kebal dari damage obstacle selama 3,5 detik." }
+};
+const POWERUP_IDS = Object.keys(POWERUPS);
+const MAX_POWERUP_STACK = 3;
+const CLASH_SPEED_FACTOR = 1.4;
+
+/* =========================================================
+   3. SAVE DATA, GOLD, SHOP, AND PROGRESSION
+========================================================= */
+function freshSave() {
+    return { gold: 0, owned: ["normal"], equipped: "normal", clearedStages: [], trophy: false };
+}
+
+function normalizeBallId(value) {
+    const key = String(value || "").toLowerCase().replace(/[^a-z]/g, "");
+    const aliases = {
+        normal: "normal", normalball: "normal", web: "web", webball: "web", spider: "web", spiderball: "web",
+        apple: "apple", appleball: "apple", volt: "volt", voltball: "volt", blaze: "blaze", blazeball: "blaze",
+        bastion: "bastion", bastionball: "bastion", vampire: "vampire", vampireball: "vampire", frost: "frost", frostball: "frost",
+        laser: "laser", laserball: "laser", arcane: "arcane", arcanestaff: "arcane", arcanestaffball: "arcane",
+        greatsword: "greatsword", greatswordball: "greatsword"
+    };
+    return aliases[key] || null;
+}
+
+function loadSave() {
+    for (const key of [SAVE_KEY, LEGACY_SAVE_KEY]) {
+        try {
+            const raw = localStorage.getItem(key);
+            if (!raw) continue;
+            const data = JSON.parse(raw);
+            const owned = Array.isArray(data.owned) ? data.owned.map(normalizeBallId).filter(Boolean) : [];
+            const equipped = normalizeBallId(data.equipped) || "normal";
+            return {
+                ...freshSave(),
+                ...data,
+                gold: Math.max(0, Math.floor(Number(data.gold) || 0)),
+                owned: Array.from(new Set(["normal", ...owned])),
+                equipped: ["normal", ...owned].includes(equipped) ? equipped : "normal",
+                clearedStages: Array.isArray(data.clearedStages) ? data.clearedStages.map(Number).filter(n => n >= 1 && n <= 5) : []
+            };
+        } catch (error) {
+            console.warn("Save OrbClash tidak dapat dibaca:", error);
+        }
+    }
+    return freshSave();
+}
+
+let saveData = loadSave();
+function persistSave() {
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(saveData)); }
+    catch (error) { console.warn("Gagal menyimpan progres OrbClash:", error); }
+}
+
+function getBallConfig(id) {
+    return BALLS.find(ball => ball.id === normalizeBallId(id)) || BALLS[0];
+}
+
+function renderShop() {
+    const grid = document.getElementById("shopGrid");
+    const goldLabel = document.getElementById("shopGold");
+    if (!grid || !goldLabel) return;
+    goldLabel.textContent = saveData.gold.toLocaleString("id-ID");
+    grid.innerHTML = "";
+
+    BALLS.forEach(ball => {
+        const owned = saveData.owned.includes(ball.id);
+        const equipped = saveData.equipped === ball.id;
+        const skinSpec = BALL_SKIN_SPECS[ball.id];
+        const orbVisual = skinSpec
+            ? `<img class="shop-orb-img" src="${skinSpec.src}" alt="${ball.name}" draggable="false">`
+            : ball.icon;
+        const card = document.createElement("article");
+        card.className = `shop-card${owned ? " is-owned" : ""}${equipped ? " is-equipped" : ""}`;
+        card.innerHTML = `
+            <div class="shop-orb${skinSpec ? " has-skin" : ""}" style="--orb-color:${ball.color}">${orbVisual}</div>
+            <div class="shop-card-tag">${owned ? (equipped ? "SEDANG DIGUNAKAN" : "SUDAH DIMILIKI") : "SKILL BALL"}</div>
+            <h3>${ball.name}</h3>
+            <p class="shop-role">${ball.role} · ${ball.hp} HP</p>
+            <div class="shop-skill"><strong>${ball.skill}</strong><span>${ball.description}</span></div>
+            <div class="shop-price">${owned ? "KOLEKSI" : (ball.price === 0 ? "GRATIS" : `🪙 ${ball.price} GOLD`)}</div>
+            <button class="shop-action ${equipped ? "is-equipped" : owned ? "equip" : "buy"}" data-ball="${ball.id}" ${equipped ? "disabled" : (!owned && saveData.gold < ball.price ? "disabled" : "")}>
+                ${equipped ? "DIGUNAKAN" : owned ? "EQUIP" : "BELI"}
+            </button>
+        `;
+        const button = card.querySelector("button");
+        if (!equipped && button) {
+            button.addEventListener("click", () => owned ? equipBall(ball.id) : buyBall(ball.id));
+        }
+        grid.appendChild(card);
+    });
+}
+
+function shopToast(message) {
+    const toast = document.getElementById("gameToast");
+    if (!toast) return;
+    toast.textContent = message;
+    toast.classList.add("visible");
+    clearTimeout(shopToast.timer);
+    shopToast.timer = setTimeout(() => toast.classList.remove("visible"), 2200);
+}
+
+function buyBall(id) {
+    const ball = getBallConfig(id);
+    if (saveData.owned.includes(ball.id)) return;
+    if (saveData.gold < ball.price) {
+        shopToast("Gold kamu belum cukup untuk membeli " + ball.name + ".");
+        return;
+    }
+    saveData.gold -= ball.price;
+    saveData.owned.push(ball.id);
+    persistSave();
+    renderShop();
+    updateGoldDisplays();
+    sfxEngine.play("coin");
+    shopToast(ball.name + " berhasil dibeli!");
+}
+
+function equipBall(id) {
+    const ball = getBallConfig(id);
+    if (!saveData.owned.includes(ball.id)) return;
+    saveData.equipped = ball.id;
+    persistSave();
+    renderShop();
+    sfxEngine.play("buttonConfirm");
+    shopToast(ball.name + " dipilih untuk pertandingan berikutnya.");
+}
+
+function updateGoldDisplays() {
+    const value = saveData.gold.toLocaleString("id-ID");
+    document.querySelectorAll("[data-gold-display]").forEach(el => el.textContent = value);
+    const shopGold = document.getElementById("shopGold");
+    if (shopGold) shopGold.textContent = value;
+}
+
+function awardStageWin(stage) {
+    const stageData = STAGES[stage];
+    if (!stageData || battle.rewardGiven) return 0;
+    const firstClear = !saveData.clearedStages.includes(stage);
+    const reward = firstClear ? stageData.reward : stageData.replay;
+    saveData.gold += reward;
+    if (firstClear) saveData.clearedStages.push(stage);
+    if (stage === 5) saveData.trophy = true;
+    battle.rewardGiven = true;
+    persistSave();
+    updateStageCards();
+    updateGoldDisplays();
+    sfxEngine.play("coin");
+    return reward;
+}
+
+function updateStageCards() {
+    document.querySelectorAll(".stage-card[data-level]").forEach(card => {
+        const level = Number(card.dataset.level);
+        const unlocked = level === 1 || saveData.clearedStages.includes(level - 1);
+        const cleared = saveData.clearedStages.includes(level);
+        card.disabled = !unlocked;
+        card.classList.toggle("locked", !unlocked);
+        card.classList.toggle("cleared", cleared);
+        const status = card.querySelector(".stage-status");
+        if (status) status.textContent = !unlocked ? "TERKUNCI" : cleared ? "SELESAI" : "TERSEDIA";
+    });
+}
+
+/* =========================================================
+   4. MAIN MENU AND NAVIGATION
+========================================================= */
+let selectedLevel = 1;
+const stageCards = [...document.querySelectorAll(".stage-card[data-level]")];
+const stageNotice = document.getElementById("stageNotice");
+const playStageBtn = document.getElementById("playStageBtn");
+
+function updateStageSelection(level) {
+    selectedLevel = level;
+    stageCards.forEach(card => card.classList.toggle("selected", Number(card.dataset.level) === level));
+    const data = STAGES[level];
+    if (stageNotice) stageNotice.textContent = `Stage ${String(level).padStart(2, "0")} · ${data.title}${saveData.clearedStages.includes(level) ? " · REPLAY" : ""}`;
+}
+
+document.getElementById("startBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); showScreen("storyMenu"); });
+document.getElementById("shopBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); renderShop(); showScreen("shopMenu"); });
+document.getElementById("settingsBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); showScreen("settingsMenu"); });
+document.getElementById("exitBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); document.getElementById("exitModal").classList.remove("hidden"); });
+document.getElementById("closeModalBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); document.getElementById("exitModal").classList.add("hidden"); });
+document.getElementById("storyBackBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); showScreen("mainMenu"); });
+document.getElementById("settingsBackBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); showScreen("mainMenu"); });
+document.getElementById("shopBackBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); showScreen("mainMenu"); });
+
+stageCards.forEach(card => {
+    card.addEventListener("click", () => {
+        if (card.disabled) return;
+        sfxEngine.play("buttonClick");
+        updateStageSelection(Number(card.dataset.level));
+    });
+});
+playStageBtn.addEventListener("click", () => { sfxEngine.play("buttonConfirm"); startStage(selectedLevel); });
+
+/* =========================================================
+   5. SETTINGS
+========================================================= */
+function getSavedVolume(key, fallback) {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return fallback;
+    const value = Number(raw);
+    return Number.isFinite(value) ? clamp(value, 0, 100) : fallback;
+}
+const musicSlider = document.getElementById("musicSlider");
+const sfxSlider = document.getElementById("sfxSlider");
+const musicValue = document.getElementById("musicValue");
+const sfxValue = document.getElementById("sfxValue");
+musicSlider.value = getSavedVolume("orbclashMusic", 70);
+sfxSlider.value = getSavedVolume("orbclashSFX", 80);
+function updateMusic() { musicValue.textContent = `${musicSlider.value}%`; localStorage.setItem("orbclashMusic", musicSlider.value); musicEngine.setVolume(musicSlider.value); }
+function updateSFX() { sfxValue.textContent = `${sfxSlider.value}%`; localStorage.setItem("orbclashSFX", sfxSlider.value); sfxEngine.setVolume(sfxSlider.value); }
+musicSlider.addEventListener("input", updateMusic);
+sfxSlider.addEventListener("input", updateSFX);
+updateMusic(); updateSFX();
+
+/* =========================================================
+   6. MENU BACKGROUND ANIMATION
+========================================================= */
+const decorativeBalls = [
+    { x: 220, y: 320, radius: 28, color: "#169EFF", vx: 35, vy: 20 },
+    { x: 740, y: 260, radius: 28, color: "#FF405F", vx: -30, vy: 25 }
+];
+function drawMenuBackground() {
+    const gradient = menuCtx.createLinearGradient(0, 0, 0, HEIGHT);
+    gradient.addColorStop(0, "#101F35"); gradient.addColorStop(1, "#080F1D");
+    menuCtx.fillStyle = gradient; menuCtx.fillRect(0, 0, WIDTH, HEIGHT);
+    menuCtx.strokeStyle = "rgba(60,140,200,.07)"; menuCtx.lineWidth = 1;
+    for (let x = 0; x <= WIDTH; x += 40) { menuCtx.beginPath(); menuCtx.moveTo(x, 0); menuCtx.lineTo(x, HEIGHT); menuCtx.stroke(); }
+    for (let y = 0; y <= HEIGHT; y += 40) { menuCtx.beginPath(); menuCtx.moveTo(0, y); menuCtx.lineTo(WIDTH, y); menuCtx.stroke(); }
+    menuCtx.strokeStyle = "rgba(46,132,197,.12)"; menuCtx.strokeRect(25, 25, WIDTH - 50, HEIGHT - 50);
+    menuCtx.strokeStyle = "rgba(47,155,255,.12)";
+    [125, 175].forEach(radius => { menuCtx.beginPath(); menuCtx.arc(WIDTH / 2, HEIGHT / 2, radius, 0, Math.PI * 2); menuCtx.stroke(); });
+    decorativeBalls.forEach(ball => {
+        const ballGradient = menuCtx.createRadialGradient(ball.x - 8, ball.y - 8, 2, ball.x, ball.y, ball.radius);
+        ballGradient.addColorStop(0, "#fff"); ballGradient.addColorStop(.3, ball.color); ballGradient.addColorStop(1, "#101c30");
+        menuCtx.save(); menuCtx.shadowColor = ball.color; menuCtx.shadowBlur = 25;
+        menuCtx.beginPath(); menuCtx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2); menuCtx.fillStyle = ballGradient; menuCtx.fill(); menuCtx.restore();
+    });
+}
+function updateMenuAnimation(dt) {
+    decorativeBalls.forEach(ball => {
+        ball.x += ball.vx * dt; ball.y += ball.vy * dt;
+        if (ball.x - ball.radius < 40 || ball.x + ball.radius > WIDTH - 40) ball.vx *= -1;
+        if (ball.y - ball.radius < 40 || ball.y + ball.radius > HEIGHT - 40) ball.vy *= -1;
+    });
+}
+
+/* =========================================================
+   7. ARENA, BALLS, AND BATTLE STATE
+========================================================= */
+const arena = { left: 65, right: 895, top: 140, bottom: 485 };
+
+function createBallSkillState() {
+    return {
+        cooldowns: { apple: 3, bastion: 6, blaze: 1.0, volt: 0, frost: 0, arcane: 1.4, laser: 0, web: 0 },
+        status: { stun: 0, freeze: 0, electric: 0, burn: 0, webbed: 0 },
+        skillShield: 0,
+        blazeActive: 0,
+        blazeHitCooldown: 0,
+        greatswordAngle: 0,
+        greatswordHitCooldown: 0,
+        vampireHitEffect: 0,
+        vampireHealEffect: 0,
+        webAnchor: null,
+        webSegments: 0
+    };
+}
+
+function makeBall(name, x, y, speed, color) {
+    return {
+        name, x, y, radius: BALL_RADIUS, vx: 0, vy: 0, speed, color,
+        hp: 100, maxHp: 100, ballId: "normal", inventory: { shield: 0, clash: 0, phase: 0 },
+        effects: { shield: 0, clash: 0, phase: 0 }, hazardCooldown: 0, bumperCooldown: 0,
+        hasClashSpeed: false, isBoss: false,
+        // Save velocity so temporary stun/freeze/web traps can resume movement.
+        controlLockVelocity: null,
+        skillState: createBallSkillState()
+    };
+}
+const playerBall = makeBall("PLAYER", 260, 310, 300, "#22A9FF");
+const aiBall = makeBall("NORMAL AI", 700, 310, 250, "#FF4B62");
+
+const battle = {
+    active: false, phase: "aim", aimAngle: 0, aimTimer: 30, elapsed: 0, maxTime: 60,
+    suddenDeath: false, collisionCooldown: 0, resultText: "", resultDetail: "", reward: 0,
+    stage: 1, round: 1, playerRoundWins: 0, aiRoundWins: 0, rewardGiven: false,
+    lastPowerMessage: "", itemSpawnTimer: 4, arenaItems: [], stageObstacles: [],
+    skillObjects: { apples: [], webs: [], lasers: [], fireballs: [] },
+    roundResolved: false
+};
+let pointerIsDown = false;
+
+function applyBallConfig(ball, id, isBoss = false) {
+    const config = getBallConfig(id);
+    ball.ballId = config.id;
+    ball.name = ball === playerBall ? `PLAYER · ${config.name.toUpperCase()}` : `AI · ${config.name.toUpperCase()}`;
+    ball.color = config.color;
+    ball.maxHp = Math.round(config.hp * (isBoss ? 1.2 : 1));
+    ball.hp = ball.maxHp;
+    ball.speed = ball === playerBall ? 300 : 250;
+    ball.isBoss = isBoss;
+}
+
+function getStageAI(stage, round = 1) {
+    const options = STAGES[stage].ai;
+    // Stage 5 rotates GreatSword / Arcane by boss round. Stages 2-4
+    // randomly select from both AI variants listed in the GDD.
+    if (stage === 5) return options[(round - 1) % options.length];
+    if (options.length === 1) return options[0];
+    return options[Math.floor(Math.random() * options.length)];
+}
+
+function startStage(stageNumber) {
+    if (battle.transitionTimer) clearTimeout(battle.transitionTimer);
+    const stage = clamp(Number(stageNumber) || 1, 1, 5);
+    if (stage > 1 && !saveData.clearedStages.includes(stage - 1)) {
+        shopToast("Selesaikan stage sebelumnya terlebih dahulu.");
+        return;
+    }
+    battle.stage = stage;
+    battle.round = 1;
+    battle.playerRoundWins = 0;
+    battle.aiRoundWins = 0;
+    battle.rewardGiven = false;
+    battle.reward = 0;
+    battle.active = true;
+    startBattleRound();
+    showScreen("gameplayMenu");
+}
+
+function startBattleRound() {
+    applyBallConfig(playerBall, saveData.equipped, false);
+    const aiId = getStageAI(battle.stage, battle.round);
+    applyBallConfig(aiBall, aiId, battle.stage === 5);
+    playerBall.x = 260; playerBall.y = 310; playerBall.vx = 0; playerBall.vy = 0;
+    aiBall.x = 700; aiBall.y = 310; aiBall.vx = 0; aiBall.vy = 0;
+    resetBallPowerups(playerBall); resetBallPowerups(aiBall);
+    battle.phase = "aim"; battle.aimAngle = 0; battle.aimTimer = 30; battle.lastAimSecond = 30;
+    battle.elapsed = 0; battle.suddenDeath = false; battle.collisionCooldown = 0;
+    battle.resultText = ""; battle.resultDetail = ""; battle.reward = 0;
+    battle.roundResolved = false; battle.arenaItems = []; battle.itemSpawnTimer = 3.5;
+    battle.skillObjects = { apples: [], webs: [], lasers: [], fireballs: [] };
+    battle.stageObstacles = []; pointerIsDown = false;
+    updatePowerupHUD();
+}
+
+function resetBallPowerups(ball) {
+    ball.inventory = { shield: 0, clash: 0, phase: 0 };
+    ball.effects = { shield: 0, clash: 0, phase: 0 };
+    ball.hasClashSpeed = false;
+    ball.controlLockVelocity = null;
+    ball.hazardCooldown = 0;
+    ball.bumperCooldown = 0;
+    ball.skillState = createBallSkillState();
+}
+
+/* =========================================================
+   8. STAGE OBSTACLES: WALLS, BUMPERS, SPIKES
+========================================================= */
+function getStageGeometry() {
+    const t = battle.elapsed;
+    const walls = [];
+    const bumpers = [];
+    const spikes = [];
+
+    if (battle.stage === 2) {
+        walls.push({ x: 455, y: 220, w: 32, h: 115 });
+        walls.push({ x: 290, y: 365, w: 110, h: 22 });
+    }
+    if (battle.stage === 3) {
+        walls.push({ x: 440, y: 285, w: 28, h: 95 });
+        bumpers.push({ x: 355, y: 245, r: 18 }, { x: 610, y: 375, r: 18 }, { x: 660, y: 220, r: 18 });
+        spikes.push({ x: 150, y: 185, r: 16 }, { x: 810, y: 440, r: 16 });
+    }
+    if (battle.stage === 4) {
+        walls.push({ x: 450 + Math.sin(t * 1.2) * 85, y: 250, w: 28, h: 130 });
+        walls.push({ x: 270, y: 335 + Math.sin(t * .9) * 35, w: 115, h: 22 });
+        bumpers.push({ x: 350, y: 205, r: 17 }, { x: 600, y: 270, r: 17 }, { x: 680, y: 405, r: 17 });
+        if ((Math.floor(t / 4) % 2) === 0) spikes.push({ x: 140, y: 190, r: 16 }, { x: 820, y: 430, r: 16 }, { x: 500, y: 430, r: 16 });
+    }
+    if (battle.stage === 5) {
+        walls.push({ x: 455, y: 225, w: 30, h: 115 }, { x: 300, y: 365, w: 115, h: 22 }, { x: 565, y: 170, w: 90, h: 20 });
+        bumpers.push({ x: 350, y: 225, r: 18 }, { x: 580, y: 275, r: 18 }, { x: 650, y: 405, r: 18 }, { x: 760, y: 250, r: 18 });
+        spikes.push({ x: 130, y: 190, r: 16 }, { x: 830, y: 435, r: 16 }, { x: 500, y: 440, r: 16 });
+    }
+    return { walls, bumpers, spikes };
+}
+
+function drawStageObstacles() {
+    const geometry = getStageGeometry();
+    // Walls
+    geometry.walls.forEach(wall => {
+        battleCtx.save();
+        battleCtx.fillStyle = "#31506e";
+        battleCtx.shadowColor = "#259bff"; battleCtx.shadowBlur = 12;
+        battleCtx.fillRect(wall.x, wall.y, wall.w, wall.h);
+        battleCtx.shadowBlur = 0;
+        battleCtx.strokeStyle = "#6fc7ff"; battleCtx.lineWidth = 2;
+        battleCtx.strokeRect(wall.x, wall.y, wall.w, wall.h);
+        battleCtx.restore();
+    });
+    // Bumpers
+    geometry.bumpers.forEach(b => {
+        battleCtx.save(); battleCtx.shadowColor = "#facc15"; battleCtx.shadowBlur = 18;
+        const g = battleCtx.createRadialGradient(b.x - 5, b.y - 6, 2, b.x, b.y, b.r);
+        g.addColorStop(0, "#fff7c2"); g.addColorStop(.35, "#facc15"); g.addColorStop(1, "#a16207");
+        battleCtx.fillStyle = g; battleCtx.beginPath(); battleCtx.arc(b.x, b.y, b.r, 0, Math.PI * 2); battleCtx.fill();
+        battleCtx.strokeStyle = "#fff2a6"; battleCtx.lineWidth = 2; battleCtx.stroke(); battleCtx.restore();
+    });
+    // Spikes
+    geometry.spikes.forEach(s => {
+        battleCtx.save(); battleCtx.translate(s.x, s.y); battleCtx.shadowColor = "#fb475e"; battleCtx.shadowBlur = 13;
+        battleCtx.fillStyle = "#ef4444"; battleCtx.strokeStyle = "#fecaca"; battleCtx.lineWidth = 1.5;
+        battleCtx.beginPath(); battleCtx.moveTo(0, -s.r); battleCtx.lineTo(s.r, s.r); battleCtx.lineTo(-s.r, s.r); battleCtx.closePath(); battleCtx.fill(); battleCtx.stroke();
+        battleCtx.restore();
+    });
+}
+
+function resolveWallCollision(ball, wall) {
+    const closestX = clamp(ball.x, wall.x, wall.x + wall.w);
+    const closestY = clamp(ball.y, wall.y, wall.y + wall.h);
+    let dx = ball.x - closestX;
+    let dy = ball.y - closestY;
+    let distance = Math.hypot(dx, dy);
+    if (distance >= ball.radius) return false;
+
+    const oldX = ball.x;
+    const oldY = ball.y;
+    if (distance === 0) {
+        const left = Math.abs(ball.x - wall.x);
+        const right = Math.abs(wall.x + wall.w - ball.x);
+        const top = Math.abs(ball.y - wall.y);
+        const bottom = Math.abs(wall.y + wall.h - ball.y);
+        const min = Math.min(left, right, top, bottom);
+        if (min === left) { dx = -1; dy = 0; distance = 1; }
+        else if (min === right) { dx = 1; dy = 0; distance = 1; }
+        else if (min === top) { dx = 0; dy = -1; distance = 1; }
+        else { dx = 0; dy = 1; distance = 1; }
+    }
+    const nx = dx / distance;
+    const ny = dy / distance;
+    const overlap = ball.radius - distance;
+    ball.x += nx * overlap;
+    ball.y += ny * overlap;
+    const velocityNormal = ball.vx * nx + ball.vy * ny;
+    if (velocityNormal < 0) {
+        ball.vx -= 2 * velocityNormal * nx;
+        ball.vy -= 2 * velocityNormal * ny;
+        sfxEngine.play("wallBounce", { speed: Math.hypot(ball.vx, ball.vy) });
+        recordBallWallBounce(ball, oldX, oldY, ball.x, ball.y);
+    }
+    return true;
+}
+
+function resolveBumperCollision(ball, bumper) {
+    if (ball.bumperCooldown > 0) return;
+    const dx = ball.x - bumper.x;
+    const dy = ball.y - bumper.y;
+    const distance = Math.hypot(dx, dy) || 0.001;
+    const minDistance = ball.radius + bumper.r;
+    if (distance >= minDistance) return;
+    const nx = dx / distance; const ny = dy / distance;
+    ball.x = bumper.x + nx * minDistance;
+    ball.y = bumper.y + ny * minDistance;
+    const speed = Math.max(220, Math.hypot(ball.vx, ball.vy));
+    ball.vx = nx * speed * 1.18;
+    ball.vy = ny * speed * 1.18;
+    ball.bumperCooldown = 0.35;
+    sfxEngine.play("bumperBoing");
+}
+
+function resolveSpikeCollision(ball, spike) {
+    if (ball.hazardCooldown > 0) return;
+    if (Math.hypot(ball.x - spike.x, ball.y - spike.y) < ball.radius + spike.r * .55) {
+        const blocked = hasDamageImmunity(ball);
+        const damageTaken = applyDamage(ball, Math.round(randomBetween(8, 12)), "hazard");
+        // Keep the contact cooldown even while protected so the spike does not retrigger every frame.
+        ball.hazardCooldown = 0.8;
+        sfxEngine.play(blocked ? "shield" : "spikeHit");
+
+        if (ball === playerBall) {
+            if (blocked) shopToast("DAMAGE SPIKE DIBLOKIR OLEH KEBAL / PHASE!");
+            else shopToast(`PLAYER TERKENA SPIKE! -${damageTaken} HP`);
+        }
+        if (damageTaken > 0) checkBattleResult();
+    }
+}
+
+/* =========================================================
+   8A. UNIQUE SKILL BALL MECHANICS
+   All skills run for both Player and Enemy AI.
+========================================================= */
+function healBall(ball, amount) {
+    if (!ball || amount <= 0) return 0;
+    const before = ball.hp;
+    ball.hp = Math.min(ball.maxHp, ball.hp + amount);
+    return ball.hp - before;
+}
+
+function isBallMovementLocked(ball) {
+    const status = ball?.skillState?.status;
+    return !!status && (status.stun > 0 || status.freeze > 0 || status.webbed > 0);
+}
+
+function applyBallStatus(target, statusName, duration) {
+    if (!target || !target.skillState || hasDamageImmunity(target)) return false;
+
+    const stopsMovement = statusName === "stun" || statusName === "freeze" || statusName === "webbed";
+    // Capture the original velocity before the first control effect. If another
+    // control effect overlaps, keep the original velocity instead of saving 0.
+    if (stopsMovement && !isBallMovementLocked(target) && !target.controlLockVelocity) {
+        target.controlLockVelocity = { vx: target.vx, vy: target.vy };
+    }
+
+    target.skillState.status[statusName] = Math.max(target.skillState.status[statusName] || 0, duration);
+    return true;
+}
+
+function syncBallMovementLock(ball) {
+    if (isBallMovementLocked(ball)) {
+        if (!ball.controlLockVelocity) {
+            ball.controlLockVelocity = { vx: ball.vx, vy: ball.vy };
+        }
+        ball.vx = 0;
+        ball.vy = 0;
+        return true;
+    }
+
+    // Restore movement automatically after stun, freeze, or webbed expires.
+    if (ball.controlLockVelocity) {
+        ball.vx = ball.controlLockVelocity.vx;
+        ball.vy = ball.controlLockVelocity.vy;
+        ball.controlLockVelocity = null;
+    }
+    return false;
+}
+
+function pointToSegmentDistance(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lengthSq = dx * dx + dy * dy;
+    if (lengthSq <= 0.0001) return Math.hypot(px - x1, py - y1);
+    const t = clamp(((px - x1) * dx + (py - y1) * dy) / lengthSq, 0, 1);
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function recordBallWallBounce(ball, fromX, fromY, hitX, hitY) {
+    if (!ball || !ball.skillState) return;
+    const state = ball.skillState;
+
+    // LASER BALL: leaves a damaging beam trail each time it ricochets from a wall.
+    if (ball.ballId === "laser" && state.cooldowns.laser <= 0) {
+        // A wall ricochet projects a transverse beam across the arena, not just a tiny trail segment.
+        const traveledHorizontally = Math.abs(hitX - fromX) >= Math.abs(hitY - fromY);
+        const beam = traveledHorizontally
+            ? { x1: hitX, y1: arena.top + 12, x2: hitX, y2: arena.bottom - 12 }
+            : { x1: arena.left + 12, y1: hitY, x2: arena.right - 12, y2: hitY };
+        battle.skillObjects.lasers.push({
+            ...beam, owner: ball, life: 2.5, hit: false
+        });
+        state.cooldowns.laser = 0.22;
+        sfxEngine.play("laser", { volume: 0.78 });
+    }
+
+    // WEB BALL: two consecutive wall bounces connect into a temporary trap line.
+    if (ball.ballId === "web" && state.cooldowns.web <= 0) {
+        if (!state.webAnchor) {
+            state.webAnchor = { x: hitX, y: hitY };
+            state.webSegments = 0;
+        } else {
+            battle.skillObjects.webs.push({
+                x1: state.webAnchor.x, y1: state.webAnchor.y,
+                x2: hitX, y2: hitY,
+                owner: ball, life: 3, triggered: false
+            });
+            sfxEngine.play("webTrap");
+            state.webAnchor = { x: hitX, y: hitY };
+            state.webSegments++;
+            if (state.webSegments >= 2) {
+                state.webAnchor = null;
+                state.webSegments = 0;
+                state.cooldowns.web = 3;
+            }
+        }
+    }
+}
+
+function randomSafeSkillPoint(radius = 22) {
+    const geometry = getStageGeometry();
+    const apples = battle.skillObjects.apples || [];
+
+    const isSafe = point => {
+        if (point.x < arena.left + radius + 8 || point.x > arena.right - radius - 8 ||
+            point.y < arena.top + radius + 8 || point.y > arena.bottom - radius - 8) return false;
+
+        const insideWall = geometry.walls.some(w =>
+            point.x > w.x - radius - 8 && point.x < w.x + w.w + radius + 8 &&
+            point.y > w.y - radius - 8 && point.y < w.y + w.h + radius + 8
+        );
+        const nearBumper = geometry.bumpers.some(b => Math.hypot(point.x - b.x, point.y - b.y) < b.r + radius + 16);
+        const nearSpike = geometry.spikes.some(sp => Math.hypot(point.x - sp.x, point.y - sp.y) < sp.r + radius + 20);
+        const nearPlayer = Math.hypot(point.x - playerBall.x, point.y - playerBall.y) < playerBall.radius + radius + 42;
+        const nearAI = Math.hypot(point.x - aiBall.x, point.y - aiBall.y) < aiBall.radius + radius + 42;
+        const nearApple = apples.some(a => Math.hypot(point.x - a.x, point.y - a.y) < radius + a.radius + 24);
+        const nearPowerUp = battle.arenaItems.some(item => Math.hypot(point.x - item.x, point.y - item.y) < radius + item.radius + 20);
+        return !insideWall && !nearBumper && !nearSpike && !nearPlayer && !nearAI && !nearApple && !nearPowerUp;
+    };
+
+    // Random attempts first, then a grid scan. Do not use an unsafe center fallback.
+    for (let attempt = 0; attempt < 90; attempt++) {
+        const point = {
+            x: randomBetween(arena.left + radius + 18, arena.right - radius - 18),
+            y: randomBetween(arena.top + radius + 18, arena.bottom - radius - 18)
+        };
+        if (isSafe(point)) return point;
+    }
+
+    for (let y = arena.top + radius + 20; y <= arena.bottom - radius - 20; y += 34) {
+        for (let x = arena.left + radius + 20; x <= arena.right - radius - 20; x += 38) {
+            const point = { x, y };
+            if (isSafe(point)) return point;
+        }
+    }
+    return null;
+}
+
+function spawnAppleFor(ball) {
+    if (!ball || ball.ballId !== "apple" || battle.phase !== "battle") return false;
+    // The GDD limits the arena to two active apples at a time.
+    if (battle.skillObjects.apples.length >= 2) return false;
+
+    const point = randomSafeSkillPoint(18);
+    if (!point) return false;
+
+    battle.skillObjects.apples.push({
+        x: point.x,
+        y: point.y,
+        owner: ball,
+        ownerId: ball === playerBall ? "player" : "ai",
+        ownerColor: ball === playerBall ? "#38bdf8" : "#fb7185",
+        radius: 15,
+        pulse: Math.random() * Math.PI * 2
+    });
+
+    if (ball === playerBall) shopToast("APPLE SPAWNED! Ambil apel untuk memulihkan 6 HP.");
+    return true;
+}
+
+function spawnArcaneFireball(ball) {
+    const target = ball === playerBall ? aiBall : playerBall;
+    const angle = Math.atan2(target.y - ball.y, target.x - ball.x);
+    const speed = 255;
+    battle.skillObjects.fireballs.push({
+        x: ball.x, y: ball.y,
+        vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+        owner: ball, target, speed, damage: 5, life: 4
+    });
+    sfxEngine.play("arcaneCast");
+}
+
+function updateBallSkillStates(dt) {
+    [playerBall, aiBall].forEach(ball => {
+        const state = ball.skillState;
+        if (!state) return;
+
+        Object.keys(state.cooldowns).forEach(key => {
+            state.cooldowns[key] = Math.max(0, state.cooldowns[key] - dt);
+        });
+        state.blazeHitCooldown = Math.max(0, state.blazeHitCooldown - dt);
+        state.greatswordHitCooldown = Math.max(0, state.greatswordHitCooldown - dt);
+        state.blazeActive = Math.max(0, state.blazeActive - dt);
+        state.vampireHitEffect = Math.max(0, state.vampireHitEffect - dt);
+        state.vampireHealEffect = Math.max(0, state.vampireHealEffect - dt);
+        state.greatswordAngle = (state.greatswordAngle + dt * 4.8) % (Math.PI * 2);
+
+        // Damage-over-time durations run independently from movement locks.
+        // Volt's stun stops movement briefly, while electric damage continues 3s.
+        const status = state.status;
+        if (status.electric > 0) applyDamage(ball, 3 * dt, "volt-electric");
+        if (status.burn > 0) applyDamage(ball, 1 * dt, "blaze-burn");
+        if (status.freeze > 0) applyDamage(ball, 1 * dt, "frost-freeze");
+        if (status.webbed > 0) applyDamage(ball, 2 * dt, "web-trap");
+        Object.keys(status).forEach(key => { status[key] = Math.max(0, status[key] - dt); });
+
+        // APPLE: two active apples maximum; only a successful spawn starts cooldown.
+        if (ball.ballId === "apple" && state.cooldowns.apple <= 0 && battle.skillObjects.apples.length < 2) {
+            if (spawnAppleFor(ball)) state.cooldowns.apple = 3;
+        }
+
+        // BASTION: refresh a 15-damage shield every six seconds.
+        if (ball.ballId === "bastion" && state.cooldowns.bastion <= 0) {
+            state.skillShield = 15;
+            state.cooldowns.bastion = 6;
+            sfxEngine.play("shield");
+            if (ball === playerBall) shopToast("BASTION: IRON BULWARK +15 SHIELD!");
+        }
+
+        // BLAZE: four seconds active, then three seconds cooldown.
+        if (ball.ballId === "blaze" && state.blazeActive <= 0 && state.cooldowns.blaze <= 0) {
+            state.blazeActive = 4;
+            state.cooldowns.blaze = 7;
+            sfxEngine.play("blazeBurst");
+        }
+
+        // ARCANE STAFF: homing fireball every three seconds.
+        if (ball.ballId === "arcane" && state.cooldowns.arcane <= 0) {
+            spawnArcaneFireball(ball);
+            state.cooldowns.arcane = 3;
+        }
+    });
+}
+
+function updateApplePickups(dt) {
+    // Apples remain available until collected or the round is reset. The GDD
+    // specifies a 3-second spawn cooldown and max 2 active apples, not an expiry.
+    battle.skillObjects.apples.forEach(apple => { apple.pulse += dt * 4; });
+
+    for (let i = battle.skillObjects.apples.length - 1; i >= 0; i--) {
+        const apple = battle.skillObjects.apples[i];
+        const contacts = [playerBall, aiBall]
+            .map(ball => ({ ball, distance: Math.hypot(ball.x - apple.x, ball.y - apple.y) }))
+            .filter(hit => hit.distance <= hit.ball.radius + apple.radius);
+        if (!contacts.length) continue;
+
+        // Whichever ball is closest collects the apple. On an exact tie, the
+        // apple's owner gets priority instead of always favoring Player order.
+        contacts.sort((a, b) => a.distance - b.distance);
+        let collector = contacts[0].ball;
+        if (contacts.length === 2 && Math.abs(contacts[0].distance - contacts[1].distance) < 1.5) {
+            collector = contacts.find(hit => hit.ball === apple.owner)?.ball || collector;
+        }
+
+        if (collector === apple.owner) {
+            const healed = healBall(collector, 6);
+            if (collector === playerBall) {
+                shopToast(healed > 0 ? `APPLE: +${healed} HP!` : "APPLE: HP SUDAH PENUH!");
+            } else if (apple.owner === playerBall) {
+                shopToast("AI MEMAKAN APPLE MILIKMU!");
+            }
+        } else {
+            const dealt = applyDamage(collector, 6, "enemy-apple");
+            if (collector === playerBall) {
+                shopToast(dealt > 0 ? "APPLE MUSUH! -6 HP" : "APPLE MUSUH DITAHAN SHIELD / KEBAL!");
+            } else if (apple.owner === playerBall) {
+                shopToast(dealt > 0 ? "AI MENGAMBIL APPLE: -6 HP UNTUK AI!" : "APPLE MILIKMU DITAHAN EFEK DEFENSIF AI!");
+            }
+        }
+
+        battle.skillObjects.apples.splice(i, 1);
+        sfxEngine.play("eatApple");
+        checkBattleResult();
+        if (battle.phase !== "battle") return;
+    }
+}
+
+function updateSkillProjectilesAndTraps(dt) {
+    // ARCANE FIREBALL homing projectiles.
+    battle.skillObjects.fireballs.forEach(projectile => {
+        const target = projectile.target;
+        if (!target || target.hp <= 0) { projectile.life = 0; return; }
+        const angle = Math.atan2(target.y - projectile.y, target.x - projectile.x);
+        projectile.vx = Math.cos(angle) * projectile.speed;
+        projectile.vy = Math.sin(angle) * projectile.speed;
+        projectile.x += projectile.vx * dt;
+        projectile.y += projectile.vy * dt;
+        projectile.life -= dt;
+        if (Math.hypot(target.x - projectile.x, target.y - projectile.y) <= target.radius + 8) {
+            const dealt = applyDamage(target, projectile.damage, "arcane-fireball");
+            sfxEngine.play("fireball");
+            if (target === playerBall) shopToast(dealt > 0 ? "TERKENA HOMING FIREBALL! -5 HP" : "FIREBALL DITAHAN EFEK DEFENSIF!");
+            projectile.life = 0;
+            checkBattleResult();
+        }
+    });
+    battle.skillObjects.fireballs = battle.skillObjects.fireballs.filter(item => item.life > 0);
+
+    // WEB TRAP: immobilizes and damages the opponent that crosses the web line.
+    battle.skillObjects.webs.forEach(web => {
+        web.life -= dt;
+        if (web.triggered) return;
+        const target = web.owner === playerBall ? aiBall : playerBall;
+        if (pointToSegmentDistance(target.x, target.y, web.x1, web.y1, web.x2, web.y2) <= target.radius + 5) {
+            applyBallStatus(target, "webbed", 1.5);
+            web.triggered = true;
+            sfxEngine.play("webTrap");
+            if (target === playerBall) shopToast("TERJERAT WEB TRAP! STUCK + DAMAGE!");
+        }
+    });
+    battle.skillObjects.webs = battle.skillObjects.webs.filter(item => item.life > 0);
+
+    // LASER BEAM: each wall-bounce trail can damage an enemy once when crossed.
+    battle.skillObjects.lasers.forEach(laser => {
+        laser.life -= dt;
+        if (laser.hit) return;
+        const target = laser.owner === playerBall ? aiBall : playerBall;
+        if (pointToSegmentDistance(target.x, target.y, laser.x1, laser.y1, laser.x2, laser.y2) <= target.radius + 5) {
+            const dealt = applyDamage(target, 5, "laser-beam");
+            laser.hit = true;
+            sfxEngine.play("laser", { volume: 1.0 });
+            if (target === playerBall) shopToast(dealt > 0 ? "TERKENA LASER! -5 HP" : "LASER DITAHAN EFEK DEFENSIF!");
+            checkBattleResult();
+        }
+    });
+    battle.skillObjects.lasers = battle.skillObjects.lasers.filter(item => item.life > 0);
+}
+
+function updateBlazeAndGreatSwordContacts() {
+    [playerBall, aiBall].forEach(ball => {
+        const state = ball.skillState;
+        const target = ball === playerBall ? aiBall : playerBall;
+        const distance = Math.hypot(target.x - ball.x, target.y - ball.y);
+
+        // BLAZE spiral: burns an enemy that enters the rotating fire radius.
+        if (ball.ballId === "blaze" && state.blazeActive > 0 && distance <= ball.radius + target.radius + 24 && state.blazeHitCooldown <= 0) {
+            applyDamage(target, 4, "blaze-spiral");
+            applyBallStatus(target, "burn", 2);
+            state.blazeHitCooldown = 0.65;
+            sfxEngine.play("blazeBurst");
+            if (target === playerBall) shopToast("TERKENA FIRE SPIRAL! -4 HP + BURN!");
+            checkBattleResult();
+        }
+
+        // GREATSWORD: rotating ring of 8 blades orbits its ball and hits on contact.
+        if (ball.ballId === "greatsword" && state.greatswordHitCooldown <= 0) {
+            const orbitRadius = ball.radius + 18;
+            let swordHit = false;
+            for (let i = 0; i < 8; i++) {
+                const bladeAngle = state.greatswordAngle + i * (Math.PI / 4);
+                const bladeX = ball.x + Math.cos(bladeAngle) * orbitRadius;
+                const bladeY = ball.y + Math.sin(bladeAngle) * orbitRadius;
+                if (Math.hypot(target.x - bladeX, target.y - bladeY) <= target.radius + 8) {
+                    swordHit = true;
+                    break;
+                }
+            }
+            if (swordHit) {
+                const dealt = applyDamage(target, 5, "greatsword-orbit");
+                state.greatswordHitCooldown = 0.7;
+                sfxEngine.play("sword");
+                if (target === playerBall) shopToast(dealt > 0 ? "TERKENA GREATSWORD! -5 HP" : "PEDANG DITAHAN EFEK DEFENSIF!");
+                checkBattleResult();
+            }
+        }
+    });
+}
+
+function applyCollisionSkills(ball, target) {
+    const state = ball.skillState;
+    if (!state) return;
+
+    // VOLT: short stun + 3 electric damage per second for 3 seconds; 3-second cooldown.
+    if (ball.ballId === "volt" && state.cooldowns.volt <= 0) {
+        applyBallStatus(target, "stun", 0.85);
+        applyBallStatus(target, "electric", 3);
+        state.cooldowns.volt = 3;
+        sfxEngine.play("voltStun");
+        if (target === playerBall) shopToast("ELECTRIC STUN! -3 DAMAGE/DETIK!");
+    }
+
+    // FROST: freeze for 4.5 seconds (1 DPS). Hitting an already frozen target adds 6 damage.
+    if (ball.ballId === "frost" && state.cooldowns.frost <= 0) {
+        const wasFrozen = target.skillState.status.freeze > 0;
+        if (wasFrozen) applyDamage(target, 6, "frost-shatter");
+        applyBallStatus(target, "freeze", 4.5);
+        state.cooldowns.frost = 1.0;
+        sfxEngine.play("freeze");
+        if (target === playerBall) shopToast(wasFrozen ? "FROST SHATTER! BONUS -6 HP!" : "CRYO FREEZE! TARGET MEMBEKU!");
+    }
+}
+
+function applyVampireLifeDrain(ball, actualDamage) {
+    if (ball.ballId !== "vampire" || actualDamage <= 0) return;
+    const healed = healBall(ball, actualDamage * 0.5);
+    const target = ball === playerBall ? aiBall : playerBall;
+    if (ball.skillState) ball.skillState.vampireHealEffect = 0.6;
+    if (target?.skillState) target.skillState.vampireHitEffect = 0.6;
+    sfxEngine.play("vampireDrain");
+    if (healed > 0 && ball === playerBall) shopToast(`CRIMSON LIFE DRAIN: +${healed.toFixed(1)} HP!`);
+}
+
+function drawOrientedSegmentSprite(img, x1, y1, x2, y2, thickness, alpha, glowColor) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const length = Math.hypot(dx, dy);
+    if (length < 1) return;
+    const angle = Math.atan2(dy, dx);
+    battleCtx.save();
+    battleCtx.globalAlpha = alpha;
+    battleCtx.translate((x1 + x2) / 2, (y1 + y2) / 2);
+    battleCtx.rotate(angle);
+    if (glowColor) {
+        battleCtx.shadowColor = glowColor;
+        battleCtx.shadowBlur = 14;
+    }
+    battleCtx.drawImage(img, -length / 2, -thickness / 2, length, thickness);
+    battleCtx.restore();
+}
+
+function drawSkillObjects() {
+    // WEB lines.
+    battle.skillObjects.webs.forEach(web => {
+        const alpha = Math.max(0.25, web.life / 3);
+        const webImg = SKILL_EFFECT_IMAGES.web;
+        if (isSpriteReady(webImg)) {
+            drawOrientedSegmentSprite(webImg, web.x1, web.y1, web.x2, web.y2, 18, alpha, "#e2e8f0");
+        } else {
+            battleCtx.save(); battleCtx.globalAlpha = alpha;
+            battleCtx.strokeStyle = "#f8fafc"; battleCtx.lineWidth = 3; battleCtx.setLineDash([7, 5]);
+            battleCtx.shadowColor = "#e2e8f0"; battleCtx.shadowBlur = 12;
+            battleCtx.beginPath(); battleCtx.moveTo(web.x1, web.y1); battleCtx.lineTo(web.x2, web.y2); battleCtx.stroke();
+            battleCtx.setLineDash([]); battleCtx.restore();
+        }
+    });
+
+    // LASER trails.
+    battle.skillObjects.lasers.forEach(laser => {
+        const alpha = Math.max(0.25, laser.life / 2.5);
+        const laserImg = SKILL_EFFECT_IMAGES.laser;
+        if (isSpriteReady(laserImg)) {
+            drawOrientedSegmentSprite(laserImg, laser.x1, laser.y1, laser.x2, laser.y2, 22, alpha, "#38bdf8");
+        } else {
+            battleCtx.save(); battleCtx.globalAlpha = alpha;
+            battleCtx.strokeStyle = "#fb58df"; battleCtx.lineWidth = 4;
+            battleCtx.shadowColor = "#ec4899"; battleCtx.shadowBlur = 15;
+            battleCtx.beginPath(); battleCtx.moveTo(laser.x1, laser.y1); battleCtx.lineTo(laser.x2, laser.y2); battleCtx.stroke();
+            battleCtx.restore();
+        }
+    });
+
+    // APPLES: bright, readable pickup with a ring that identifies its owner.
+    battle.skillObjects.apples.forEach(apple => {
+        const scale = 1 + Math.sin(apple.pulse) * 0.08;
+        const appleImg = SKILL_EFFECT_IMAGES.apple;
+        battleCtx.save();
+        battleCtx.translate(apple.x, apple.y);
+        battleCtx.scale(scale, scale);
+        battleCtx.shadowColor = apple.ownerColor || "#ef4444";
+        battleCtx.shadowBlur = 14;
+        battleCtx.strokeStyle = apple.ownerColor || "#38bdf8";
+        battleCtx.lineWidth = 2;
+        battleCtx.beginPath();
+        battleCtx.arc(0, 1, 17, 0, Math.PI * 2);
+        battleCtx.stroke();
+        if (isSpriteReady(appleImg)) {
+            battleCtx.shadowBlur = 8;
+            battleCtx.drawImage(appleImg, -19, -20, 38, 38);
+        } else {
+            battleCtx.fillStyle = "#dc2626";
+            battleCtx.beginPath();
+            battleCtx.ellipse(-3, 2, 8, 10, -0.25, 0, Math.PI * 2);
+            battleCtx.ellipse(4, 2, 8, 10, 0.25, 0, Math.PI * 2);
+            battleCtx.fill();
+            battleCtx.shadowBlur = 0;
+            battleCtx.strokeStyle = "#7c2d12";
+            battleCtx.lineWidth = 2;
+            battleCtx.beginPath();
+            battleCtx.moveTo(0, -7);
+            battleCtx.lineTo(2, -13);
+            battleCtx.stroke();
+            battleCtx.fillStyle = "#4ade80";
+            battleCtx.beginPath();
+            battleCtx.ellipse(6, -11, 5, 2.5, -0.45, 0, Math.PI * 2);
+            battleCtx.fill();
+        }
+        battleCtx.restore();
+    });
+
+    // ARCANE homing fireballs.
+    battle.skillObjects.fireballs.forEach(projectile => {
+        const fireballImg = SKILL_EFFECT_IMAGES.fireball;
+        battleCtx.save();
+        if (isSpriteReady(fireballImg)) {
+            const angle = Math.atan2(projectile.vy, projectile.vx);
+            battleCtx.translate(projectile.x, projectile.y);
+            battleCtx.rotate(angle);
+            battleCtx.shadowColor = "#f59e0b";
+            battleCtx.shadowBlur = 16;
+            // Fireball sprite faces right with flame tail on the left; align head over hitbox.
+            battleCtx.drawImage(fireballImg, -30, -10, 42, 20);
+        } else {
+            battleCtx.shadowColor = "#a855f7"; battleCtx.shadowBlur = 18;
+            const gradient = battleCtx.createRadialGradient(projectile.x - 2, projectile.y - 2, 1, projectile.x, projectile.y, 9);
+            gradient.addColorStop(0, "#fff"); gradient.addColorStop(0.4, "#c084fc"); gradient.addColorStop(1, "#6b21a8");
+            battleCtx.fillStyle = gradient; battleCtx.beginPath(); battleCtx.arc(projectile.x, projectile.y, 9, 0, Math.PI * 2); battleCtx.fill();
+        }
+        battleCtx.restore();
+    });
+}
+
+/* =========================================================
+   9. RANDOM SPAWN POWER-UP + INVENTORY
+========================================================= */
+function spawnPowerUp() {
+    const geometry = getStageGeometry();
+    for (let attempt = 0; attempt < 30; attempt++) {
+        const point = { x: randomBetween(arena.left + 55, arena.right - 55), y: randomBetween(arena.top + 48, arena.bottom - 48) };
+        const blockedByWall = geometry.walls.some(w => point.x > w.x - 28 && point.x < w.x + w.w + 28 && point.y > w.y - 28 && point.y < w.y + w.h + 28);
+        const nearBumper = geometry.bumpers.some(b => Math.hypot(point.x - b.x, point.y - b.y) < 52);
+        const nearSpike = geometry.spikes.some(s => Math.hypot(point.x - s.x, point.y - s.y) < 55);
+        const nearBall = Math.hypot(point.x - playerBall.x, point.y - playerBall.y) < 90 || Math.hypot(point.x - aiBall.x, point.y - aiBall.y) < 90;
+        if (blockedByWall || nearBumper || nearSpike || nearBall) continue;
+        const id = POWERUP_IDS[Math.floor(Math.random() * POWERUP_IDS.length)];
+        battle.arenaItems.push({ id, x: point.x, y: point.y, radius: 17, life: 14, pulse: Math.random() * Math.PI * 2 });
+        return;
+    }
+}
+
+function collectPowerUp(ball, item) {
+    if (ball.inventory[item.id] >= MAX_POWERUP_STACK) return false;
+    ball.inventory[item.id] += 1;
+    sfxEngine.play("powerup", { volume: 0.9 });
+    if (ball === playerBall) shopToast(`${POWERUPS[item.id].icon} ${POWERUPS[item.id].name} masuk inventori!`);
+    return true;
+}
+
+function updateAIUsePowerUps() {
+    const distance = Math.hypot(aiBall.x - playerBall.x, aiBall.y - playerBall.y);
+    const aiSpeed = Math.hypot(aiBall.vx, aiBall.vy);
+    const hpRatio = aiBall.hp / Math.max(1, aiBall.maxHp);
+
+    // AI menyimpan item dahulu, lalu menggunakannya ketika situasi menguntungkan.
+    if (aiBall.inventory.shield > 0 && aiBall.effects.shield <= 0 && (hpRatio <= 0.55 || distance < 150)) {
+        activatePowerUp(aiBall, "shield");
+        return;
+    }
+    if (aiBall.inventory.phase > 0 && aiBall.effects.phase <= 0 && distance < 165 && aiSpeed > 90) {
+        activatePowerUp(aiBall, "phase");
+        return;
+    }
+    if (aiBall.inventory.clash > 0 && distance < 300 && aiBall.effects.clash <= 0) {
+        activatePowerUp(aiBall, "clash");
+    }
+}
+
+function updatePowerUpItems(dt) {
+    battle.itemSpawnTimer -= dt;
+    if (battle.itemSpawnTimer <= 0 && battle.arenaItems.length < 2) {
+        spawnPowerUp();
+        battle.itemSpawnTimer = randomBetween(10, 14);
+    }
+    battle.arenaItems.forEach(item => { item.life -= dt; item.pulse += dt * 4; });
+    battle.arenaItems = battle.arenaItems.filter(item => item.life > 0);
+
+    for (let i = battle.arenaItems.length - 1; i >= 0; i--) {
+        const item = battle.arenaItems[i];
+        const dp = Math.hypot(playerBall.x - item.x, playerBall.y - item.y);
+        const da = Math.hypot(aiBall.x - item.x, aiBall.y - item.y);
+        const pCan = dp <= playerBall.radius + item.radius && playerBall.inventory[item.id] < MAX_POWERUP_STACK;
+        const aCan = da <= aiBall.radius + item.radius && aiBall.inventory[item.id] < MAX_POWERUP_STACK;
+        if (pCan || aCan) {
+            if (pCan && aCan) collectPowerUp(dp <= da ? playerBall : aiBall, item);
+            else collectPowerUp(pCan ? playerBall : aiBall, item);
+            battle.arenaItems.splice(i, 1);
+        }
+    }
+    updateAIUsePowerUps();
+    updatePowerupHUD();
+}
+
+function activatePowerUp(ball, id) {
+    if (!ball || !POWERUPS[id] || ball.inventory[id] <= 0 || !battle.active || battle.phase !== "battle" || ball.effects[id] > 0) return false;
+    ball.inventory[id]--;
+    const definition = POWERUPS[id];
+    if (id === "clash" && ball.effects.clash <= 0) {
+        // If the ball is stunned, boost the saved velocity that will resume later.
+        const motion = ball.controlLockVelocity || ball;
+        motion.vx *= CLASH_SPEED_FACTOR;
+        motion.vy *= CLASH_SPEED_FACTOR;
+        ball.hasClashSpeed = true;
+    }
+    ball.effects[id] = definition.duration;
+    sfxEngine.play(id === "shield" ? "shield" : "powerup");
+    if (ball === playerBall) shopToast(`${definition.icon} ${definition.name} AKTIF!`);
+    updatePowerupHUD();
+    return true;
+}
+
+function updateBallEffects(ball, dt) {
+    if (!ball) return;
+    for (const id of POWERUP_IDS) {
+        if (ball.effects[id] > 0) {
+            ball.effects[id] = Math.max(0, ball.effects[id] - dt);
+            if (id === "clash" && ball.effects[id] === 0 && ball.hasClashSpeed) {
+                // Remove the buff from the saved velocity too if control-locked.
+                const motion = ball.controlLockVelocity || ball;
+                motion.vx /= CLASH_SPEED_FACTOR;
+                motion.vy /= CLASH_SPEED_FACTOR;
+                ball.hasClashSpeed = false;
+            }
+        }
+    }
+    ball.hazardCooldown = Math.max(0, ball.hazardCooldown - dt);
+    ball.bumperCooldown = Math.max(0, ball.bumperCooldown - dt);
+}
+
+function updatePowerupHUD() {
+    POWERUP_IDS.forEach(id => {
+        const button = document.querySelector(`[data-power="${id}"]`);
+        const count = document.getElementById(`count-${id}`);
+        const timer = document.getElementById(`timer-${id}`);
+        if (!button || !count || !timer) return;
+        count.textContent = playerBall.inventory[id] || 0;
+        const remaining = playerBall.effects[id] || 0;
+        timer.textContent = remaining > 0 ? `${remaining.toFixed(1)}s` : "READY";
+        button.disabled = playerBall.inventory[id] <= 0 || battle.phase !== "battle";
+        button.classList.toggle("active", remaining > 0);
+    });
+}
+
+POWERUP_IDS.forEach((id, index) => {
+    document.querySelector(`[data-power="${id}"]`).addEventListener("click", () => activatePowerUp(playerBall, id));
+});
+window.addEventListener("keydown", event => {
+    if (event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (/INPUT|TEXTAREA|SELECT/.test(event.target?.tagName || "")) return;
+    const map = { "1": "shield", "2": "clash", "3": "phase" };
+    if (map[event.key]) { event.preventDefault(); activatePowerUp(playerBall, map[event.key]); }
+});
+
+function drawPowerUpItems() {
+    battle.arenaItems.forEach(item => {
+        const def = POWERUPS[item.id];
+        const scale = 1 + Math.sin(item.pulse) * .09;
+        battleCtx.save(); battleCtx.translate(item.x, item.y); battleCtx.scale(scale, scale);
+        battleCtx.shadowColor = def.color; battleCtx.shadowBlur = 22;
+        battleCtx.fillStyle = "#101827"; battleCtx.beginPath(); battleCtx.arc(0, 0, item.radius + 3, 0, Math.PI * 2); battleCtx.fill();
+        battleCtx.strokeStyle = def.color; battleCtx.lineWidth = 3; battleCtx.stroke();
+        battleCtx.shadowBlur = 0; battleCtx.font = "bold 20px Arial"; battleCtx.textAlign = "center"; battleCtx.textBaseline = "middle";
+        battleCtx.fillStyle = "#fff"; battleCtx.fillText(def.icon, 0, 1); battleCtx.restore();
+    });
+}
+
+/* =========================================================
+   10. AIM, LAUNCH, AND BALL MOVEMENT
+========================================================= */
+function getCanvasPointer(event) {
+    const rect = battleCanvas.getBoundingClientRect();
+    return { x: (event.clientX - rect.left) / rect.width * WIDTH, y: (event.clientY - rect.top) / rect.height * HEIGHT };
+}
+function updateAim(event) {
+    if (battle.phase !== "aim") return;
+    const pointer = getCanvasPointer(event);
+    battle.aimAngle = Math.atan2(pointer.y - playerBall.y, pointer.x - playerBall.x);
+}
+battleCanvas.addEventListener("pointermove", event => { if (battle.active && battle.phase === "aim") updateAim(event); });
+battleCanvas.addEventListener("pointerdown", event => {
+    if (!battle.active || battle.phase !== "aim") return;
+    pointerIsDown = true; battleCanvas.setPointerCapture(event.pointerId); updateAim(event);
+});
+battleCanvas.addEventListener("pointerup", event => {
+    if (!pointerIsDown || battle.phase !== "aim") return;
+    pointerIsDown = false; updateAim(event); launchBattle();
+});
+battleCanvas.addEventListener("pointercancel", () => { pointerIsDown = false; });
+
+function launchBattle() {
+    if (battle.phase !== "aim") return;
+    playerBall.vx = Math.cos(battle.aimAngle) * playerBall.speed;
+    playerBall.vy = Math.sin(battle.aimAngle) * playerBall.speed;
+    const angle = Math.atan2(playerBall.y - aiBall.y, playerBall.x - aiBall.x) + randomBetween(-0.17, 0.17);
+    aiBall.vx = Math.cos(angle) * aiBall.speed;
+    aiBall.vy = Math.sin(angle) * aiBall.speed;
+    battle.phase = "battle"; battle.elapsed = 0; battle.aimTimer = 0;
+    sfxEngine.play("launchWhoosh");
+    updatePowerupHUD();
+}
+
+function updateBall(ball, dt) {
+    const immobilized = syncBallMovementLock(ball);
+
+    if (!immobilized) {
+        const oldX = ball.x;
+        const oldY = ball.y;
+        ball.x += ball.vx * dt;
+        ball.y += ball.vy * dt;
+
+        let bounced = false;
+        if (ball.x - ball.radius < arena.left) {
+            ball.x = arena.left + ball.radius;
+            ball.vx = Math.abs(ball.vx);
+            bounced = true;
+            recordBallWallBounce(ball, oldX, oldY, ball.x, ball.y);
+        }
+        if (ball.x + ball.radius > arena.right) {
+            ball.x = arena.right - ball.radius;
+            ball.vx = -Math.abs(ball.vx);
+            bounced = true;
+            recordBallWallBounce(ball, oldX, oldY, ball.x, ball.y);
+        }
+        if (ball.y - ball.radius < arena.top) {
+            ball.y = arena.top + ball.radius;
+            ball.vy = Math.abs(ball.vy);
+            bounced = true;
+            recordBallWallBounce(ball, oldX, oldY, ball.x, ball.y);
+        }
+        if (ball.y + ball.radius > arena.bottom) {
+            ball.y = arena.bottom - ball.radius;
+            ball.vy = -Math.abs(ball.vy);
+            bounced = true;
+            recordBallWallBounce(ball, oldX, oldY, ball.x, ball.y);
+        }
+        if (bounced) sfxEngine.play("wallBounce", { speed: Math.hypot(ball.vx, ball.vy) });
+    }
+
+    const geometry = getStageGeometry();
+    // A control-locked ball stays still. Spikes still damage it unless a
+    // separate defensive Power-Up (Kebal / Phase) protects it.
+    if (!immobilized) {
+        geometry.walls.forEach(wall => resolveWallCollision(ball, wall));
+        geometry.bumpers.forEach(bumper => resolveBumperCollision(ball, bumper));
+    }
+    geometry.spikes.forEach(spike => resolveSpikeCollision(ball, spike));
+}
+
+/* =========================================================
+   11. COLLISION AND DAMAGE RULES
+========================================================= */
+function hasDamageImmunity(target) {
+    if (!target || !target.effects) return false;
+    // KEBAL and PHASE protect their owner from both opponent collisions and arena hazards.
+    return target.effects.shield > 0 || target.effects.phase > 0;
+}
+
+function applyDamage(target, amount, source = "collision") {
+    const isDot = source === "volt-electric" || source === "blaze-burn" || source === "frost-freeze" || source === "web-trap";
+    if (!target || amount <= 0) return 0;
+    if (hasDamageImmunity(target)) {
+        if (!isDot && source !== "hazard") sfxEngine.play("shield", { volume: 0.75 });
+        return 0;
+    }
+
+    let remaining = amount;
+    // BASTION's passive Iron Bulwark absorbs the first 15 incoming damage.
+    if (target.skillState && target.skillState.skillShield > 0) {
+        const absorbed = Math.min(target.skillState.skillShield, remaining);
+        target.skillState.skillShield -= absorbed;
+        remaining -= absorbed;
+        if (!isDot && absorbed > 0) sfxEngine.play("shield", { volume: 0.8 });
+    }
+    if (remaining <= 0) return 0;
+
+    const before = target.hp;
+    target.hp = Math.max(0, target.hp - remaining);
+    return before - target.hp;
+}
+
+function resolveCollisionDamage(damage) {
+    const playerClash = playerBall.effects.clash > 0;
+    const aiClash = aiBall.effects.clash > 0;
+    let damageToPlayer = 0;
+    let damageToAI = 0;
+
+    if (playerClash && !aiClash) {
+        damageToAI = applyDamage(aiBall, damage, "collision");
+    } else if (aiClash && !playerClash) {
+        damageToPlayer = applyDamage(playerBall, damage, "collision");
+    } else {
+        // Normal collision, or both sides boosted: damage is simultaneous.
+        damageToPlayer = applyDamage(playerBall, damage, "collision");
+        damageToAI = applyDamage(aiBall, damage, "collision");
+    }
+
+    // Vampire heals 50% of the real HP damage it inflicts, after shield/immunity.
+    applyVampireLifeDrain(playerBall, damageToAI);
+    applyVampireLifeDrain(aiBall, damageToPlayer);
+    return { damageToPlayer, damageToAI };
+}
+
+function handleBallCollision() {
+    const dx = aiBall.x - playerBall.x;
+    const dy = aiBall.y - playerBall.y;
+    const distance = Math.hypot(dx, dy);
+    const minDistance = playerBall.radius + aiBall.radius;
+    if (distance >= minDistance || distance === 0) return;
+
+    // PHASE makes the two balls pass through each other: no push and no collision damage.
+    if (playerBall.effects.phase > 0 || aiBall.effects.phase > 0) return;
+
+    const nx = dx / distance; const ny = dy / distance;
+    const overlap = minDistance - distance;
+    playerBall.x -= nx * overlap / 2; playerBall.y -= ny * overlap / 2;
+    aiBall.x += nx * overlap / 2; aiBall.y += ny * overlap / 2;
+
+    const relativeVX = aiBall.vx - playerBall.vx;
+    const relativeVY = aiBall.vy - playerBall.vy;
+    const velocityNormal = relativeVX * nx + relativeVY * ny;
+    if (velocityNormal >= 0) return;
+
+    const impactSpeed = Math.abs(velocityNormal);
+    const impulse = -velocityNormal;
+    playerBall.vx -= impulse * nx; playerBall.vy -= impulse * ny;
+    aiBall.vx += impulse * nx; aiBall.vy += impulse * ny;
+
+    if (battle.collisionCooldown <= 0) {
+        const damage = clamp(Math.round(8 + impactSpeed * .02), 8, 18);
+        sfxEngine.play("ballClash", { impactSpeed });
+        resolveCollisionDamage(damage);
+        // Both balls touch at the same instant, so both contact skills can trigger.
+        applyCollisionSkills(playerBall, aiBall);
+        applyCollisionSkills(aiBall, playerBall);
+        battle.collisionCooldown = .55;
+        checkBattleResult();
+    }
+}
+
+/* =========================================================
+   12. BATTLE FLOW, RESULTS, AND STAGE 5 BEST-OF-3
+========================================================= */
+function finishBattle(result, detail, reward = 0) {
+    if (battle.phase === "result") return;
+    battle.phase = "result"; battle.resultText = result; battle.resultDetail = detail; battle.reward = reward;
+    if (result === "VICTORY!") {
+        const amount = awardStageWin(battle.stage);
+        battle.reward = amount;
+        battle.resultDetail += ` Gold +${amount}.`;
+        sfxEngine.play("victory");
+    } else if (result === "DEFEAT!") {
+        sfxEngine.play("defeat");
+    }
+    battle.active = true;
+    updatePowerupHUD();
+}
+
+function scheduleNextBossRound() {
+    battle.phase = "round-transition";
+    updatePowerupHUD();
+    const currentStage = battle.stage;
+    const delay = battle.round < 3 ? 850 : 500;
+    battle.transitionTimer = setTimeout(() => {
+        if (!battle.active || battle.stage !== currentStage) return;
+        if (battle.round < 3) {
+            battle.round++;
+            startBattleRound();
+            shopToast(`Boss Match · Round ${battle.round}/3`);
+        } else {
+            finishBattle("DRAW!", "Boss Match berakhir imbang setelah tiga ronde.");
+        }
+    }, delay);
+}
+
+function resolveRound(playerWon) {
+    if (battle.roundResolved) return;
+    battle.roundResolved = true;
+    if (battle.stage !== 5) {
+        if (playerWon) finishBattle("VICTORY!", "Kamu memenangkan stage ini.");
+        else finishBattle("DEFEAT!", "AI berhasil mengalahkanmu.");
+        return;
+    }
+
+    if (playerWon) battle.playerRoundWins++;
+    else battle.aiRoundWins++;
+
+    if (battle.playerRoundWins >= 2) {
+        finishBattle("VICTORY!", `Boss dikalahkan ${battle.playerRoundWins}-${battle.aiRoundWins}.`);
+    } else if (battle.aiRoundWins >= 2) {
+        finishBattle("DEFEAT!", `Boss menang ${battle.aiRoundWins}-${battle.playerRoundWins}.`);
+    } else if (battle.round < 3) {
+        scheduleNextBossRound();
+    } else {
+        finishBattle(battle.playerRoundWins > battle.aiRoundWins ? "VICTORY!" : "DEFEAT!", `Hasil Boss Match ${battle.playerRoundWins}-${battle.aiRoundWins}.`);
+    }
+}
+
+function checkBattleResult() {
+    if (battle.phase !== "battle") return;
+    if (playerBall.hp <= 0 && aiBall.hp <= 0) {
+        sfxEngine.play("destroy");
+        if (battle.stage === 5) {
+            battle.roundResolved = true;
+            scheduleNextBossRound();
+        } else finishBattle("DRAW!", "Kedua bola kehabisan HP pada tabrakan yang sama.");
+    } else if (aiBall.hp <= 0) {
+        sfxEngine.play("destroy");
+        resolveRound(true);
+    } else if (playerBall.hp <= 0) {
+        sfxEngine.play("destroy");
+        resolveRound(false);
+    }
+}
+
+function activateSuddenDeath() {
+    battle.suddenDeath = true;
+    sfxEngine.play("suddenDeath");
+    [playerBall, aiBall].forEach(ball => {
+        // A temporarily stunned/frozen ball has its velocity stored separately.
+        const motion = ball.controlLockVelocity || ball;
+        motion.vx *= 1.3;
+        motion.vy *= 1.3;
+    });
+}
+
+function updateBattle(dt) {
+    if (!battle.active) return;
+    if (battle.phase === "aim") {
+        battle.aimTimer -= dt;
+        const currentSecond = Math.ceil(Math.max(0, battle.aimTimer));
+        if (currentSecond < (battle.lastAimSecond ?? 30) && currentSecond > 0) {
+            battle.lastAimSecond = currentSecond;
+            sfxEngine.play("aimTick", { urgent: currentSecond <= 5 });
+        }
+        if (battle.aimTimer <= 0) { battle.aimTimer = 0; launchBattle(); }
+        return;
+    }
+    if (battle.phase !== "battle") return;
+
+    battle.elapsed += dt;
+    if (!battle.suddenDeath && battle.elapsed >= 45) activateSuddenDeath();
+    battle.collisionCooldown = Math.max(0, battle.collisionCooldown - dt);
+    updateBallEffects(playerBall, dt); updateBallEffects(aiBall, dt);
+    updateBallSkillStates(dt);
+    checkBattleResult();
+    if (battle.phase !== "battle") return;
+    updateBall(playerBall, dt);
+    if (battle.phase !== "battle") return;
+    updateBall(aiBall, dt);
+    if (battle.phase !== "battle") return;
+
+    // Resolve pickups, homing projectiles, traps, and contact skills after both
+    // balls have moved so collision checks use the positions drawn this frame.
+    updateApplePickups(dt);
+    updateSkillProjectilesAndTraps(dt);
+    updateBlazeAndGreatSwordContacts();
+    checkBattleResult();
+    if (battle.phase !== "battle") return;
+
+    updatePowerUpItems(dt);
+    handleBallCollision();
+    checkBattleResult();
+
+    if (battle.phase === "battle" && battle.elapsed >= battle.maxTime) {
+        if (playerBall.hp > aiBall.hp) resolveRound(true);
+        else if (aiBall.hp > playerBall.hp) resolveRound(false);
+        else if (battle.stage === 5) {
+            // A draw in a boss round is replayed; it does not award a win to either side.
+            battle.roundResolved = true;
+            scheduleNextBossRound();
+        } else finishBattle("DRAW!", "Waktu habis dengan HP yang sama.");
+    }
+}
+
+/* =========================================================
+   13. CANVAS RENDERING
+========================================================= */
+function drawBattleBackground() {
+    const gradient = battleCtx.createLinearGradient(0, 0, 0, HEIGHT);
+    gradient.addColorStop(0, "#101e33"); gradient.addColorStop(1, "#080f1d");
+    battleCtx.fillStyle = gradient; battleCtx.fillRect(0, 0, WIDTH, HEIGHT);
+    battleCtx.strokeStyle = "rgba(65,139,195,.07)"; battleCtx.lineWidth = 1;
+    for (let x = 0; x <= WIDTH; x += 40) { battleCtx.beginPath(); battleCtx.moveTo(x, 0); battleCtx.lineTo(x, HEIGHT); battleCtx.stroke(); }
+    for (let y = 0; y <= HEIGHT; y += 40) { battleCtx.beginPath(); battleCtx.moveTo(0, y); battleCtx.lineTo(WIDTH, y); battleCtx.stroke(); }
+}
+
+function drawArena() {
+    const w = arena.right - arena.left; const h = arena.bottom - arena.top;
+    battleCtx.fillStyle = STAGES[battle.stage].background; battleCtx.fillRect(arena.left, arena.top, w, h);
+    battleCtx.save(); battleCtx.shadowColor = "#168bff"; battleCtx.shadowBlur = 17;
+    battleCtx.strokeStyle = "#287dbb"; battleCtx.lineWidth = 4; battleCtx.strokeRect(arena.left, arena.top, w, h); battleCtx.restore();
+    battleCtx.strokeStyle = "rgba(100,180,255,.16)"; battleCtx.lineWidth = 1; battleCtx.strokeRect(arena.left + 9, arena.top + 9, w - 18, h - 18);
+    battleCtx.setLineDash([7, 12]); battleCtx.strokeStyle = "rgba(100,180,255,.12)";
+    battleCtx.beginPath(); battleCtx.moveTo(WIDTH / 2, arena.top + 12); battleCtx.lineTo(WIDTH / 2, arena.bottom - 12); battleCtx.stroke(); battleCtx.setLineDash([]);
+}
+
+function drawHealthBar(x, y, ball) {
+    const width = 230; const height = 13; const ratio = clamp(ball.hp / ball.maxHp, 0, 1);
+    battleCtx.textAlign = "left"; battleCtx.fillStyle = "#fff"; battleCtx.font = "bold 13px Arial"; battleCtx.fillText(ball.name, x, y - 9);
+    battleCtx.fillStyle = "#26364c"; battleCtx.fillRect(x, y, width, height);
+    battleCtx.fillStyle = ball.color; battleCtx.fillRect(x, y, width * ratio, height);
+    battleCtx.strokeStyle = "rgba(255,255,255,.3)"; battleCtx.strokeRect(x, y, width, height);
+    battleCtx.fillStyle = "#b7c9dd"; battleCtx.font = "11px Arial"; battleCtx.fillText(`${Math.ceil(ball.hp)} / ${ball.maxHp} HP`, x, y + 29);
+}
+
+function drawBallOwnerBadge(ball) {
+    const isPlayer = ball === playerBall;
+    const label = isPlayer ? "PLAYER" : (ball.isBoss ? "BOSS AI" : "AI");
+    const accentColor = isPlayer ? "#38bdf8" : "#fb7185";
+    const bgColor = isPlayer ? "rgba(8, 34, 62, 0.9)" : "rgba(62, 12, 28, 0.9)";
+
+    const placeAbove = ball.y + ball.radius + 26 > arena.bottom;
+    const badgeW = label.length * 6.8 + 14;
+    const badgeH = 15;
+    const badgeCenterY = placeAbove ? ball.y - ball.radius - 19 : ball.y + ball.radius + 17;
+    const x = clamp(ball.x - badgeW / 2, arena.left + 4, arena.right - badgeW - 4);
+    const y = badgeCenterY - badgeH / 2;
+
+    battleCtx.save();
+    battleCtx.font = "bold 9px Arial";
+    battleCtx.textAlign = "center";
+    battleCtx.textBaseline = "middle";
+
+    // Pointer triangle towards the ball.
+    const tipY = placeAbove ? y + badgeH + 5 : y - 5;
+    const baseY = placeAbove ? y + badgeH : y;
+    const pointerX = clamp(ball.x, x + 6, x + badgeW - 6);
+    battleCtx.fillStyle = accentColor;
+    battleCtx.beginPath();
+    battleCtx.moveTo(pointerX, tipY);
+    battleCtx.lineTo(pointerX - 4, baseY);
+    battleCtx.lineTo(pointerX + 4, baseY);
+    battleCtx.closePath();
+    battleCtx.fill();
+
+    // Pill container.
+    battleCtx.fillStyle = bgColor;
+    battleCtx.strokeStyle = accentColor;
+    battleCtx.lineWidth = 1.5;
+    battleCtx.beginPath();
+    battleCtx.roundRect(x, y, badgeW, badgeH, 6);
+    battleCtx.fill();
+    battleCtx.stroke();
+
+    battleCtx.fillStyle = "#f8fafc";
+    battleCtx.fillText(label, x + badgeW / 2, y + badgeH / 2 + 0.5);
+    battleCtx.restore();
+}
+
+function drawBall(ball) {
+    battleCtx.save();
+    battleCtx.globalAlpha = ball.effects.phase > 0 ? 0.36 : 1;
+
+    const isPlayer = ball === playerBall;
+    const teamColor = isPlayer ? "#38bdf8" : "#fb7185";
+    const skinSpec = BALL_SKIN_SPECS[ball.ballId];
+    const skinImg = BALL_SKIN_IMAGES[ball.ballId];
+
+    // Outer team marker ring so Player vs AI is always clear regardless of skin.
+    battleCtx.save();
+    battleCtx.strokeStyle = teamColor;
+    battleCtx.lineWidth = 2.5;
+    battleCtx.shadowColor = teamColor;
+    battleCtx.shadowBlur = 12;
+    battleCtx.globalAlpha *= 0.9;
+    battleCtx.beginPath();
+    battleCtx.arc(ball.x, ball.y, ball.radius + 3, 0, Math.PI * 2);
+    battleCtx.stroke();
+    battleCtx.restore();
+
+    if (skinSpec && isSpriteReady(skinImg)) {
+        const drawSize = ball.radius * 2 * skinSpec.scale;
+        battleCtx.save();
+        battleCtx.shadowColor = ball.color;
+        battleCtx.shadowBlur = 16;
+        battleCtx.drawImage(skinImg, ball.x - drawSize / 2, ball.y - drawSize / 2, drawSize, drawSize);
+        battleCtx.restore();
+    } else {
+        const g = battleCtx.createRadialGradient(ball.x - 9, ball.y - 10, 2, ball.x, ball.y, ball.radius);
+        g.addColorStop(0, "#fff"); g.addColorStop(.3, ball.color); g.addColorStop(1, "#101c30");
+        battleCtx.shadowColor = ball.color; battleCtx.shadowBlur = 22;
+        battleCtx.beginPath(); battleCtx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2); battleCtx.fillStyle = g; battleCtx.fill();
+        battleCtx.shadowBlur = 0; battleCtx.strokeStyle = teamColor; battleCtx.lineWidth = 2; battleCtx.stroke();
+        battleCtx.beginPath(); battleCtx.arc(ball.x - 8, ball.y - 9, 6, 0, Math.PI * 2); battleCtx.fillStyle = "rgba(255,255,255,.75)"; battleCtx.fill();
+    }
+
+    drawBallEffect(ball);
+    battleCtx.restore();
+    drawBallOwnerBadge(ball);
+}
+
+function drawBallEffect(ball) {
+    const state = ball.skillState;
+    const effectId = POWERUP_IDS.find(id => ball.effects[id] > 0);
+
+    if (effectId) {
+        const effect = POWERUPS[effectId];
+        battleCtx.save(); battleCtx.beginPath(); battleCtx.arc(ball.x, ball.y, ball.radius + 8, 0, Math.PI * 2);
+        battleCtx.strokeStyle = effect.color; battleCtx.lineWidth = 4; battleCtx.globalAlpha = .85;
+        battleCtx.shadowColor = effect.color; battleCtx.shadowBlur = 18; battleCtx.stroke(); battleCtx.restore();
+    }
+
+    if (!state) return;
+
+    // Bastion Iron Bulwark shield dome.
+    if (state.skillShield > 0) {
+        const bastionImg = SKILL_EFFECT_IMAGES.bastion;
+        battleCtx.save();
+        if (isSpriteReady(bastionImg)) {
+            const shieldSize = (ball.radius + 8) * 2;
+            battleCtx.shadowColor = "#60a5fa";
+            battleCtx.shadowBlur = 16;
+            battleCtx.drawImage(bastionImg, ball.x - shieldSize / 2, ball.y - shieldSize / 2, shieldSize, shieldSize);
+        } else {
+            battleCtx.strokeStyle = "#cbd5e1"; battleCtx.lineWidth = 3;
+            battleCtx.shadowColor = "#93c5fd"; battleCtx.shadowBlur = 16;
+            battleCtx.beginPath(); battleCtx.arc(ball.x, ball.y, ball.radius + 5, 0, Math.PI * 2); battleCtx.stroke();
+        }
+        battleCtx.shadowBlur = 0;
+        battleCtx.fillStyle = "#e2e8f0"; battleCtx.font = "bold 10px Arial"; battleCtx.textAlign = "center";
+        battleCtx.fillText(`SHIELD ${Math.ceil(state.skillShield)}`, ball.x, ball.y - ball.radius - 12);
+        battleCtx.restore();
+    }
+
+    // Blaze spiral aura.
+    if (ball.ballId === "blaze" && state.blazeActive > 0) {
+        const blazeImg = SKILL_EFFECT_IMAGES.blaze;
+        battleCtx.save();
+        if (isSpriteReady(blazeImg)) {
+            const auraSize = (ball.radius + 19) * 2;
+            battleCtx.translate(ball.x, ball.y);
+            battleCtx.rotate(state.blazeActive * 3.2);
+            battleCtx.globalAlpha *= 0.92;
+            battleCtx.shadowColor = "#f97316";
+            battleCtx.shadowBlur = 18;
+            battleCtx.drawImage(blazeImg, -auraSize / 2, -auraSize / 2, auraSize, auraSize);
+        } else {
+            battleCtx.strokeStyle = "#fb923c"; battleCtx.lineWidth = 3;
+            battleCtx.shadowColor = "#f97316"; battleCtx.shadowBlur = 18;
+            battleCtx.beginPath(); battleCtx.arc(ball.x, ball.y, ball.radius + 13, state.blazeActive * 5, state.blazeActive * 5 + Math.PI * 1.65); battleCtx.stroke();
+        }
+        battleCtx.restore();
+    }
+
+    // GreatSword orbiting blade ring.
+    if (ball.ballId === "greatsword") {
+        const swordImg = SKILL_EFFECT_IMAGES.greatsword;
+        if (isSpriteReady(swordImg)) {
+            const ringSize = (ball.radius + 24) * 2;
+            battleCtx.save();
+            battleCtx.translate(ball.x, ball.y);
+            battleCtx.rotate(state.greatswordAngle);
+            battleCtx.shadowColor = "#fbbf24";
+            battleCtx.shadowBlur = 12;
+            battleCtx.drawImage(swordImg, -ringSize / 2, -ringSize / 2, ringSize, ringSize);
+            battleCtx.restore();
+        } else {
+            const angle = state.greatswordAngle;
+            const sx = ball.x + Math.cos(angle) * (ball.radius + 15);
+            const sy = ball.y + Math.sin(angle) * (ball.radius + 15);
+            battleCtx.save(); battleCtx.translate(sx, sy); battleCtx.rotate(angle + Math.PI / 4);
+            battleCtx.shadowColor = "#e2e8f0"; battleCtx.shadowBlur = 12;
+            battleCtx.fillStyle = "#f1f5f9"; battleCtx.strokeStyle = "#64748b"; battleCtx.lineWidth = 2;
+            battleCtx.beginPath(); battleCtx.moveTo(0, -17); battleCtx.lineTo(7, 7); battleCtx.lineTo(0, 12); battleCtx.lineTo(-7, 7); battleCtx.closePath(); battleCtx.fill(); battleCtx.stroke();
+            battleCtx.fillStyle = "#a16207"; battleCtx.fillRect(-3, 10, 6, 10); battleCtx.restore();
+        }
+    }
+
+    // Burn status aura on target.
+    if (state.status.burn > 0) {
+        const blazeImg = SKILL_EFFECT_IMAGES.blaze;
+        if (isSpriteReady(blazeImg)) {
+            const burnSize = ball.radius * 2.45;
+            battleCtx.save();
+            battleCtx.translate(ball.x, ball.y);
+            battleCtx.rotate(-battle.elapsed * 4.5);
+            battleCtx.globalAlpha *= 0.72;
+            battleCtx.shadowColor = "#f97316";
+            battleCtx.shadowBlur = 12;
+            battleCtx.drawImage(blazeImg, -burnSize / 2, -burnSize / 2, burnSize, burnSize);
+            battleCtx.restore();
+        }
+    }
+
+    // Frost freeze crystal overlay on target.
+    if (state.status.freeze > 0) {
+        const frostImg = SKILL_EFFECT_IMAGES.frost;
+        if (isSpriteReady(frostImg)) {
+            const frostSize = ball.radius * 2.35;
+            battleCtx.save();
+            battleCtx.globalAlpha *= 0.92;
+            battleCtx.shadowColor = "#38bdf8";
+            battleCtx.shadowBlur = 14;
+            battleCtx.drawImage(frostImg, ball.x - frostSize / 2, ball.y - frostSize / 2, frostSize, frostSize);
+            battleCtx.restore();
+        }
+    }
+
+    // Volt electric stun / DoT overlay on target.
+    if (state.status.stun > 0 || state.status.electric > 0) {
+        const voltImg = SKILL_EFFECT_IMAGES.volt;
+        if (isSpriteReady(voltImg)) {
+            const voltW = ball.radius * 2.55;
+            const voltH = ball.radius * 2.08;
+            const jitterX = (Math.sin(battle.elapsed * 42) * 1.5);
+            battleCtx.save();
+            battleCtx.globalAlpha *= state.status.stun > 0 ? 0.98 : 0.78;
+            battleCtx.shadowColor = "#facc15";
+            battleCtx.shadowBlur = 14;
+            battleCtx.drawImage(voltImg, ball.x - voltW / 2 + jitterX, ball.y - voltH / 2 - 5, voltW, voltH);
+            battleCtx.restore();
+        }
+    }
+
+    // Webbed trap overlay on target.
+    if (state.status.webbed > 0) {
+        const webImg = SKILL_EFFECT_IMAGES.web;
+        if (isSpriteReady(webImg)) {
+            const bandW = ball.radius * 2.3;
+            for (const angle of [-0.32, 0.32]) {
+                battleCtx.save();
+                battleCtx.translate(ball.x, ball.y);
+                battleCtx.rotate(angle);
+                battleCtx.globalAlpha *= 0.9;
+                battleCtx.drawImage(webImg, -bandW / 2, -5.5, bandW, 11);
+                battleCtx.restore();
+            }
+        }
+    }
+
+    // Vampire crimson slash on bitten target & lifesteal pulse on Vampire ball.
+    if (state.vampireHitEffect > 0) {
+        const vampImg = SKILL_EFFECT_IMAGES.vampire;
+        const progress = state.vampireHitEffect / 0.6;
+        if (isSpriteReady(vampImg)) {
+            const scale = 0.95 + (1 - progress) * 0.25;
+            const vampW = ball.radius * 2.15 * scale;
+            const vampH = ball.radius * 1.02 * scale;
+            battleCtx.save();
+            battleCtx.globalAlpha *= Math.min(1, progress * 1.3);
+            battleCtx.shadowColor = "#dc2626";
+            battleCtx.shadowBlur = 14;
+            battleCtx.drawImage(vampImg, ball.x - vampW / 2, ball.y - vampH / 2, vampW, vampH);
+            battleCtx.restore();
+        }
+    }
+    if (state.vampireHealEffect > 0) {
+        const progress = state.vampireHealEffect / 0.6;
+        battleCtx.save();
+        battleCtx.globalAlpha *= progress * 0.85;
+        battleCtx.strokeStyle = "#ef4444";
+        battleCtx.lineWidth = 3;
+        battleCtx.shadowColor = "#dc2626";
+        battleCtx.shadowBlur = 16;
+        battleCtx.beginPath();
+        battleCtx.arc(ball.x, ball.y, ball.radius + 4 + (1 - progress) * 10, 0, Math.PI * 2);
+        battleCtx.stroke();
+        battleCtx.restore();
+    }
+
+    // Fallback text/emoji markers only when corresponding skill sprite is not ready.
+    const fallbackStatus =
+        (state.status.freeze > 0 && !isSpriteReady(SKILL_EFFECT_IMAGES.frost)) ? "❄" :
+        ((state.status.stun > 0 || state.status.electric > 0) && !isSpriteReady(SKILL_EFFECT_IMAGES.volt)) ? "⚡" :
+        (state.status.webbed > 0 && !isSpriteReady(SKILL_EFFECT_IMAGES.web)) ? "🕸" :
+        (state.status.burn > 0 && !isSpriteReady(SKILL_EFFECT_IMAGES.blaze)) ? "🔥" : "";
+    if (fallbackStatus) {
+        battleCtx.save(); battleCtx.font = "bold 17px Arial"; battleCtx.textAlign = "center";
+        battleCtx.fillText(fallbackStatus, ball.x, ball.y - ball.radius - 9); battleCtx.restore();
+    }
+}
+
+function drawAimArrow() {
+    if (battle.phase !== "aim") return;
+    const endX = playerBall.x + Math.cos(battle.aimAngle) * 170;
+    const endY = playerBall.y + Math.sin(battle.aimAngle) * 170;
+    battleCtx.save(); battleCtx.beginPath(); battleCtx.moveTo(playerBall.x, playerBall.y); battleCtx.lineTo(endX, endY);
+    battleCtx.strokeStyle = "#fff"; battleCtx.lineWidth = 2; battleCtx.setLineDash([7, 7]); battleCtx.stroke(); battleCtx.setLineDash([]);
+    const a = Math.PI / 6;
+    for (const dir of [-1, 1]) { battleCtx.beginPath(); battleCtx.moveTo(endX, endY); battleCtx.lineTo(endX - 13 * Math.cos(battle.aimAngle - dir * a), endY - 13 * Math.sin(battle.aimAngle - dir * a)); battleCtx.strokeStyle = "#fff"; battleCtx.lineWidth = 3; battleCtx.stroke(); }
+    battleCtx.restore();
+}
+
+function drawBattleHUD() {
+    battleCtx.textAlign = "center"; battleCtx.fillStyle = "#fff"; battleCtx.font = "bold 16px Arial";
+    battleCtx.fillText(STAGES[battle.stage].title, WIDTH / 2, 28);
+    battleCtx.fillStyle = "#52b7ff"; battleCtx.font = "10px Arial";
+    battleCtx.fillText(`STAGE ${String(battle.stage).padStart(2, "0")}${battle.stage === 5 ? ` · ROUND ${battle.round}/3 (${battle.playerRoundWins}-${battle.aiRoundWins})` : ""}`, WIDTH / 2, 43);
+    drawHealthBar(70, 70, playerBall); drawHealthBar(660, 70, aiBall);
+    const timer = battle.phase === "aim" ? Math.ceil(battle.aimTimer) : battle.phase === "battle" ? Math.max(0, Math.ceil(battle.maxTime - battle.elapsed)) : "END";
+    battleCtx.fillStyle = battle.suddenDeath ? "#ff536d" : "#fff"; battleCtx.font = "bold 24px Arial"; battleCtx.fillText(timer, WIDTH / 2, 90);
+    battleCtx.fillStyle = "#8baac9"; battleCtx.font = "9px Arial";
+    battleCtx.fillText(battle.phase === "aim" ? "AIM TIMER" : battle.phase === "battle" ? (battle.suddenDeath ? "SUDDEN DEATH" : "BATTLE TIMER") : "MATCH ENDED", WIDTH / 2, 105);
+
+    const playerConfig = getBallConfig(playerBall.ballId);
+    const aiConfig = getBallConfig(aiBall.ballId);
+    battleCtx.textAlign = "left"; battleCtx.font = "9px Arial"; battleCtx.fillStyle = "#83cfff";
+    battleCtx.fillText(`SKILL: ${playerConfig.skill}`, 70, 119);
+    battleCtx.textAlign = "right"; battleCtx.fillStyle = "#ff9aaa";
+    battleCtx.fillText(`SKILL: ${aiConfig.skill}`, 890, 119);
+}
+
+function drawPhaseInformation() {
+    battleCtx.textAlign = "center";
+    if (battle.phase === "aim") {
+        battleCtx.fillStyle = "#54bbff"; battleCtx.font = "bold 15px Arial"; battleCtx.fillText("ADJUST YOUR AIM", WIDTH / 2, 520);
+        battleCtx.fillStyle = "#c0d0e3"; battleCtx.font = "10px Arial"; battleCtx.fillText("GERAKKAN MOUSE UNTUK MEMBIDIK · LEPAS KLIK UNTUK MELUNCURKAN", WIDTH / 2, 535);
+    } else if (battle.phase === "battle") {
+        battleCtx.fillStyle = battle.suddenDeath ? "#ff536d" : "#54bbff"; battleCtx.font = "bold 13px Arial";
+        battleCtx.fillText(battle.suddenDeath ? "SUDDEN DEATH - SPEED INCREASED!" : "BATTLE IN PROGRESS", WIDTH / 2, 525);
+    }
+}
+
+function drawBattleResult() {
+    if (battle.phase !== "result") return;
+    battleCtx.fillStyle = "rgba(3,8,18,.84)"; battleCtx.fillRect(0, 0, WIDTH, HEIGHT);
+    battleCtx.fillStyle = "#11243b"; battleCtx.fillRect(240, 145, 480, 265);
+    battleCtx.strokeStyle = "#359eff"; battleCtx.lineWidth = 2; battleCtx.strokeRect(240, 145, 480, 265);
+    battleCtx.textAlign = "center"; battleCtx.font = "bold 38px Arial";
+    battleCtx.fillStyle = battle.resultText === "VICTORY!" ? "#38dfa9" : battle.resultText === "DEFEAT!" ? "#ff5571" : "#e7c76b";
+    battleCtx.fillText(battle.resultText, WIDTH / 2, 210);
+    battleCtx.fillStyle = "#d0ddec"; battleCtx.font = "13px Arial"; battleCtx.fillText(battle.resultDetail, WIDTH / 2, 255, 430);
+    battleCtx.fillStyle = playerBall.color; battleCtx.font = "bold 14px Arial"; battleCtx.fillText(`PLAYER HP: ${Math.ceil(playerBall.hp)}`, WIDTH / 2, 300);
+    battleCtx.fillStyle = aiBall.color; battleCtx.fillText(`AI HP: ${Math.ceil(aiBall.hp)}`, WIDTH / 2, 325);
+    battleCtx.fillStyle = "#facc15"; battleCtx.font = "bold 14px Arial";
+    if (battle.reward > 0) battleCtx.fillText(`REWARD +${battle.reward} GOLD`, WIDTH / 2, 355);
+    battleCtx.fillStyle = "#a0b8d1"; battleCtx.font = "11px Arial"; battleCtx.fillText("KLIK ULANGI UNTUK BERMAIN LAGI ATAU KELUAR KE STORY MODE", WIDTH / 2, 385);
+}
+
+function drawBattle() {
+    drawBattleBackground(); drawArena(); drawStageObstacles(); drawPowerUpItems(); drawSkillObjects(); drawBattleHUD();
+    drawAimArrow(); drawBall(playerBall); drawBall(aiBall); drawPhaseInformation(); drawBattleResult();
+}
+
+/* =========================================================
+   14. BATTLE BUTTONS AND GAME LOOP
+========================================================= */
+document.getElementById("restartBattleBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); startStage(battle.stage); });
+document.getElementById("leaveBattleBtn").addEventListener("click", () => {
+    sfxEngine.play("buttonClick");
+    battle.active = false;
+    battle.phase = "inactive";
+    if (battle.transitionTimer) clearTimeout(battle.transitionTimer);
+    pointerIsDown = false;
+    updateStageCards();
+    showScreen("storyMenu");
+});
+
+let lastFrameTime = 0;
+function gameLoop(timestamp) {
+    const dt = lastFrameTime === 0 ? 0 : Math.min((timestamp - lastFrameTime) / 1000, .05);
+    lastFrameTime = timestamp;
+    if (battle.active) { updateBattle(dt); drawBattle(); }
+    else { updateMenuAnimation(dt); drawMenuBackground(); }
+    requestAnimationFrame(gameLoop);
+}
+
+/* =========================================================
+   15. INITIALIZATION
+========================================================= */
+function initializeGame() {
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    [menuCanvas, battleCanvas].forEach(canvas => {
+        canvas.width = WIDTH * pixelRatio;
+        canvas.height = HEIGHT * pixelRatio;
+        const context = canvas.getContext("2d");
+        context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    });
+    updateStageCards();
+    updateStageSelection(1);
+    renderShop();
+    updateGoldDisplays();
+    updatePowerupHUD();
+    requestAnimationFrame(gameLoop);
+}
+initializeGame();
