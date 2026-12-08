@@ -3,173 +3,698 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#070d19">
+    <meta name="theme-color" content="#070d18">
     <title>OrbClash: Skill Arena</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Exo+2:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
     <script src="game.js" defer></script>
 </head>
 <body>
+    <!--
+    THESIS: Armored Orbital Chassis unifying every menu, armory inspector, and battle HUD directly with OrbClash's chamfered metallic WEBP buttons and colliding blue-vs-orange logo, replacing generic rounded dark-cyan SaaS boxes and decorative filler.
+    OWN-WORLD: 45-degree chamfered two-tone steel bevel plates (#87A9D1/#4B6A91/#243854) over deep arena slate (#070D18/#0E1A2E), cobalt-vs-flame clash accents (#2A9DF4/#EA5826), arcade emerald/citrine/crimson action coding, Chakra Petch + Exo 2 typography, and faceted inline SVG emblems.
+    STORY: Players immediately see their equipped Skill Ball, Gold, and campaign state alongside tactile WEBP commands, inspect enemy matchups before entering Story stages, browse an uncramped Armory inspector, and fight with an unobstructed HUD and interactive post-match flow.
+    FIRST VIEWPORT: Framed 16:9 armored battle chassis; Asymmetric Battle Command main menu with hero logo + 4 WEBP plates left and live Active Loadout + Gold + Campaign Dock right.
+    FORM: Armored Orbital Chassis (extension of established custom UI asset world).
+    FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md
+    -->
+
+    <!-- Reusable Geometric Arcade SVG Emblems -->
+    <svg class="svg-sprite" aria-hidden="true" focusable="false">
+        <defs>
+            <symbol id="ic-back" viewBox="0 0 24 24">
+                <path d="M15 5L8 12L15 19" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square" stroke-linejoin="miter"/>
+                <path d="M9 12H20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"/>
+            </symbol>
+            <symbol id="ic-arrow-right" viewBox="0 0 24 24">
+                <path d="M9 5L16 12L9 19" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square" stroke-linejoin="miter"/>
+                <path d="M4 12H15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"/>
+            </symbol>
+            <symbol id="ic-coin" viewBox="0 0 24 24">
+                <polygon points="12,2 21,7 21,17 12,22 3,17 3,7" fill="currentColor" opacity="0.22"/>
+                <polygon points="12,2.5 20.5,7.2 20.5,16.8 12,21.5 3.5,16.8 3.5,7.2" fill="none" stroke="currentColor" stroke-width="2"/>
+                <polygon points="12,6.5 16.5,12 12,17.5 7.5,12" fill="currentColor"/>
+            </symbol>
+            <symbol id="ic-trophy" viewBox="0 0 24 24">
+                <path d="M7 4H17V10C17 13 14.8 15 12 15C9.2 15 7 13 7 10V4Z" fill="currentColor" opacity="0.24" stroke="currentColor" stroke-width="2"/>
+                <path d="M7 6H4V9C4 10.7 5.3 12 7 12M17 6H20V9C20 10.7 18.7 12 17 12" fill="none" stroke="currentColor" stroke-width="2"/>
+                <path d="M12 15V19M8 19H16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/>
+            </symbol>
+            <symbol id="ic-shield" viewBox="0 0 24 24">
+                <polygon points="12,2.5 20,5.8 18.8,14.2 12,21.5 5.2,14.2 4,5.8" fill="currentColor" opacity="0.22" stroke="currentColor" stroke-width="2"/>
+                <polygon points="12,6.5 16,8.2 15.2,13.2 12,17 8.8,13.2 8,8.2" fill="currentColor"/>
+            </symbol>
+            <symbol id="ic-clash" viewBox="0 0 24 24">
+                <polygon points="13.5,2 5,13.5 11.5,13.5 10.5,22 19,10.5 12.5,10.5" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="miter"/>
+            </symbol>
+            <symbol id="ic-phase" viewBox="0 0 24 24">
+                <polygon points="12,3 20,12 12,21 4,12" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="4 2.5"/>
+                <polygon points="12,7.5 16.5,12 12,16.5 7.5,12" fill="currentColor"/>
+            </symbol>
+            <symbol id="ic-lock" viewBox="0 0 24 24">
+                <path d="M8 10V7.5C8 5.3 9.8 3.5 12 3.5C14.2 3.5 16 5.3 16 7.5V10" fill="none" stroke="currentColor" stroke-width="2.2"/>
+                <polygon points="5,10 19,10 20,11.5 20,20 18.5,21 5.5,21 4,20 4,11.5" fill="currentColor" opacity="0.2" stroke="currentColor" stroke-width="2"/>
+                <rect x="11" y="13.5" width="2" height="4" fill="currentColor"/>
+            </symbol>
+            <symbol id="ic-check" viewBox="0 0 24 24">
+                <path d="M5 12.5L9.8 17.2L19.5 7" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="square" stroke-linejoin="miter"/>
+            </symbol>
+            <symbol id="ic-replay" viewBox="0 0 24 24">
+                <path d="M19.5 12A7.5 7.5 0 1 1 17.2 6.6" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="square"/>
+                <polygon points="19,3.5 19.5,9.5 13.8,8.5" fill="currentColor"/>
+            </symbol>
+            <symbol id="ic-close" viewBox="0 0 24 24">
+                <path d="M6 6L18 18M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square"/>
+            </symbol>
+            <symbol id="ic-play" viewBox="0 0 24 24">
+                <polygon points="7,4.5 20,12 7,19.5" fill="currentColor"/>
+            </symbol>
+            <symbol id="ic-volume" viewBox="0 0 24 24">
+                <polygon points="4,9 9,9 14.5,4.5 14.5,19.5 9,15 4,15" fill="currentColor"/>
+                <path d="M17.5 8.5C19 10 19 14 17.5 15.5M20 6C22.5 8.8 22.5 15.2 20 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"/>
+            </symbol>
+            <symbol id="ic-mute" viewBox="0 0 24 24">
+                <polygon points="4,9 9,9 14.5,4.5 14.5,19.5 9,15 4,15" fill="currentColor" opacity="0.55"/>
+                <path d="M17 9L22 15M22 9L17 15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/>
+            </symbol>
+            <symbol id="ic-shop" viewBox="0 0 24 24">
+                <polygon points="4,8 20,8 18.5,20 5.5,20" fill="currentColor" opacity="0.2" stroke="currentColor" stroke-width="2"/>
+                <path d="M8.5 8V6.5C8.5 4.8 10 3.5 12 3.5C14 3.5 15.5 4.8 15.5 6.5V8" fill="none" stroke="currentColor" stroke-width="2"/>
+                <polygon points="12,11 15,14 12,17 9,14" fill="currentColor"/>
+            </symbol>
+            <symbol id="ic-warn" viewBox="0 0 24 24">
+                <polygon points="12,3 22,20 2,20" fill="currentColor" opacity="0.18" stroke="currentColor" stroke-width="2"/>
+                <rect x="11" y="9" width="2" height="6" fill="currentColor"/>
+                <rect x="11" y="16.5" width="2" height="2" fill="currentColor"/>
+            </symbol>
+            <!-- Stage Tactical Schematics -->
+            <symbol id="ic-stage-1" viewBox="0 0 64 36">
+                <rect x="3" y="3" width="58" height="30" fill="none" stroke="currentColor" stroke-width="2" opacity="0.55"/>
+                <line x1="32" y1="5" x2="32" y2="31" stroke="currentColor" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.45"/>
+                <circle cx="17" cy="18" r="5" fill="#2A9DF4"/>
+                <circle cx="47" cy="18" r="5" fill="#EA5826"/>
+            </symbol>
+            <symbol id="ic-stage-2" viewBox="0 0 64 36">
+                <rect x="3" y="3" width="58" height="30" fill="none" stroke="currentColor" stroke-width="2" opacity="0.55"/>
+                <rect x="30" y="9" width="5" height="14" fill="currentColor"/>
+                <rect x="17" y="23" width="13" height="4" fill="currentColor"/>
+                <circle cx="13" cy="14" r="4" fill="#2A9DF4"/>
+                <circle cx="50" cy="21" r="4" fill="#EA5826"/>
+            </symbol>
+            <symbol id="ic-stage-3" viewBox="0 0 64 36">
+                <rect x="3" y="3" width="58" height="30" fill="none" stroke="currentColor" stroke-width="2" opacity="0.55"/>
+                <rect x="30" y="16" width="4" height="12" fill="currentColor" opacity="0.8"/>
+                <circle cx="22" cy="14" r="3.5" fill="#E4DC6C"/>
+                <circle cx="43" cy="22" r="3.5" fill="#E4DC6C"/>
+                <circle cx="47" cy="11" r="3.5" fill="#E4DC6C"/>
+                <polygon points="11,9 14,14 8,14" fill="#DF4D3A"/>
+                <polygon points="53,23 56,28 50,28" fill="#DF4D3A"/>
+            </symbol>
+            <symbol id="ic-stage-4" viewBox="0 0 64 36">
+                <rect x="3" y="3" width="58" height="30" fill="none" stroke="currentColor" stroke-width="2" opacity="0.55"/>
+                <rect x="31" y="10" width="4" height="15" fill="#67C9FF"/>
+                <path d="M23 17H28M38 17H43" stroke="#67C9FF" stroke-width="1.6"/>
+                <circle cx="20" cy="11" r="3" fill="#E4DC6C"/>
+                <circle cx="48" cy="24" r="3" fill="#E4DC6C"/>
+                <polygon points="11,10 14,15 8,15" fill="#DF4D3A"/>
+                <polygon points="53,23 56,28 50,28" fill="#DF4D3A"/>
+                <polygon points="33,26 36,31 30,31" fill="#DF4D3A"/>
+            </symbol>
+            <symbol id="ic-stage-5" viewBox="0 0 64 36">
+                <rect x="3" y="3" width="58" height="30" fill="none" stroke="#F79A3B" stroke-width="2" opacity="0.75"/>
+                <polygon points="32,8 37,16 44,12 41,25 23,25 20,12 27,16" fill="#E4DC6C" opacity="0.9"/>
+                <polygon points="11,10 14,15 8,15" fill="#DF4D3A"/>
+                <polygon points="53,22 56,27 50,27" fill="#DF4D3A"/>
+            </symbol>
+        </defs>
+    </svg>
+
     <main class="game-container">
-        <div class="game-frame">
-            <canvas id="gameCanvas" width="960" height="540" aria-hidden="true"></canvas>
+        <div class="chassis-outer">
+            <div class="chassis-corner tl" aria-hidden="true"></div>
+            <div class="chassis-corner tr" aria-hidden="true"></div>
+            <div class="chassis-corner bl" aria-hidden="true"></div>
+            <div class="chassis-corner br" aria-hidden="true"></div>
 
-            <!-- MAIN MENU -->
-            <section id="mainMenu" class="screen active main-screen">
-                <div class="menu-left">
-                    <div class="menu-brand">
-                        <img
-                            class="brand-logo"
-                            src="assets/ui/orbclash-logo.webp"
-                            alt="OrbClash Skill Arena"
-                            draggable="false"
-                        >
-                    </div>
-                    <p class="menu-description">Enter The Arena. Master Your Skills.</p>
-                    <div class="menu-buttons menu-image-buttons" aria-label="Menu utama OrbClash">
-                        <button id="startBtn" class="menu-image-button" type="button" aria-label="Mulai permainan">
-                            <img src="assets/ui/button-play.webp" alt="PLAY" draggable="false">
-                        </button>
-                        <button id="shopBtn" class="menu-image-button" type="button" aria-label="Buka Shop">
-                            <img src="assets/ui/button-shop.webp" alt="SHOP" draggable="false">
-                        </button>
-                        <button id="settingsBtn" class="menu-image-button" type="button" aria-label="Buka Settings">
-                            <img src="assets/ui/button-settings.webp" alt="SETTINGS" draggable="false">
-                        </button>
-                        <button id="exitBtn" class="menu-image-button" type="button" aria-label="Keluar">
-                            <img src="assets/ui/button-quit.webp" alt="QUIT" draggable="false">
-                        </button>
-                    </div>
-                    <div class="version">ORBCLASH VERSION 0.2</div>
-                </div>
-                <div class="menu-right">
-                    <div class="visual-label"><span class="status-dot"></span> BATTLE ARENA</div>
-                    <div class="visual-title">BALL <span>VS</span> BALL</div>
-                    <p class="visual-description">AIM YOUR SHOT. MASTER YOUR SKILL. DEFEAT YOUR OPPONENT.</p>
-                    <div class="visual-decoration">
-                        <div class="orbit orbit-one"></div>
-                        <div class="orbit orbit-two"></div>
-                        <div class="visual-ball blue-ball"></div>
-                        <div class="visual-ball red-ball"></div>
-                    </div>
-                </div>
-            </section>
+            <div class="game-frame">
+                <canvas id="gameCanvas" width="960" height="540" aria-hidden="true"></canvas>
 
-            <!-- STORY MODE -->
-            <section id="storyMenu" class="screen">
-                <div class="subpage-header">
-                    <button class="back-button" id="storyBackBtn" type="button">← KEMBALI</button>
-                    <span class="page-label">GAME MODE</span>
-                </div>
-                <div class="subpage-content">
-                    <h2>STORY MODE</h2>
-                    <p class="subpage-description">Pilih stage dan kalahkan seluruh lawan!</p>
-                    <div class="stage-grid">
-                        <button class="stage-card selected" data-level="1" type="button">
-                            <span class="stage-number">01</span><strong>CLASSIC</strong><small>EMPTY ARENA</small><span class="stage-status">TERSEDIA</span>
-                        </button>
-                        <button class="stage-card locked" data-level="2" type="button" disabled>
-                            <span class="stage-number">02</span><strong>WALL</strong><small>BARRIER ARENA</small><span class="stage-status">TERKUNCI</span>
-                        </button>
-                        <button class="stage-card locked" data-level="3" type="button" disabled>
-                            <span class="stage-number">03</span><strong>PINBALL</strong><small>& SPIKE ARENA</small><span class="stage-status">TERKUNCI</span>
-                        </button>
-                        <button class="stage-card locked" data-level="4" type="button" disabled>
-                            <span class="stage-number">04</span><strong>SHIFTING</strong><small>TRAP ARENA</small><span class="stage-status">TERKUNCI</span>
-                        </button>
-                        <button class="stage-card locked" data-level="5" type="button" disabled>
-                            <span class="stage-number">05</span><strong>GRAND BOSS</strong><small>BOSS ARENA</small><span class="stage-status">TERKUNCI</span>
-                        </button>
-                    </div>
-                    <div class="stage-bottom">
-                        <p id="stageNotice">Stage 01 siap dimainkan.</p>
-                        <button id="playStageBtn" class="menu-button primary" type="button">MASUK ARENA →</button>
-                    </div>
-                    <p class="progress-note">Stage berikutnya terbuka setelah stage sebelumnya dimenangkan.</p>
-                </div>
-            </section>
+                <!-- ================= MAIN MENU ================= -->
+                <section id="mainMenu" class="screen active main-screen" aria-label="Menu Utama OrbClash">
+                    <div class="menu-left">
+                        <div class="menu-brand">
+                            <img
+                                class="brand-logo"
+                                src="assets/ui/orbclash-logo.webp"
+                                alt="OrbClash Skill Arena"
+                                draggable="false"
+                            >
+                        </div>
+                        <p class="menu-description">ENTER THE ARENA · MASTER YOUR SKILLS</p>
 
-            <!-- SETTINGS -->
-            <section id="settingsMenu" class="screen">
-                <div class="subpage-header">
-                    <button class="back-button" id="settingsBackBtn" type="button">← KEMBALI</button>
-                    <span class="page-label">GAME SETTINGS</span>
-                </div>
-                <div class="settings-content">
-                    <h2>PENGATURAN</h2>
-                    <p class="subpage-description">Atur pengalaman bermainmu.</p>
-                    <div class="setting-item">
-                        <div class="setting-label"><span>MUSIK (BGM)</span><span id="musicValue">70%</span></div>
-                        <input type="range" id="musicSlider" min="0" max="100" value="70">
+                        <nav class="menu-buttons menu-image-buttons" aria-label="Menu utama OrbClash">
+                            <button id="startBtn" class="menu-image-button btn-play" type="button" aria-label="Mulai permainan">
+                                <img src="assets/ui/button-play.webp" alt="PLAY" draggable="false">
+                            </button>
+                            <button id="shopBtn" class="menu-image-button btn-shop" type="button" aria-label="Buka Shop">
+                                <img src="assets/ui/button-shop.webp" alt="SHOP" draggable="false">
+                            </button>
+                            <button id="settingsBtn" class="menu-image-button btn-settings" type="button" aria-label="Buka Settings">
+                                <img src="assets/ui/button-settings.webp" alt="SETTINGS" draggable="false">
+                            </button>
+                            <button id="exitBtn" class="menu-image-button btn-quit" type="button" aria-label="Keluar">
+                                <img src="assets/ui/button-quit.webp" alt="QUIT" draggable="false">
+                            </button>
+                        </nav>
                     </div>
-                    <div class="setting-item">
-                        <div class="setting-label"><span>EFEK SUARA (SFX)</span><span id="sfxValue">80%</span></div>
-                        <input type="range" id="sfxSlider" min="0" max="100" value="80">
+
+                    <aside class="menu-right" aria-label="Status Loadout dan Progres Pemain">
+                        <!-- Top Telemetry Strip: Gold + Story Progress -->
+                        <div class="command-telemetry">
+                            <button id="menuGoldBtn" class="bevel-plate plate-gold telemetry-wallet" type="button" title="Buka Skill Ball Shop">
+                                <span class="plate-inner">
+                                    <svg class="ic ic-coin"><use href="#ic-coin"></use></svg>
+                                    <span class="telemetry-copy">
+                                        <span class="telemetry-label">GOLD</span>
+                                        <strong data-gold-display>0</strong>
+                                    </span>
+                                </span>
+                            </button>
+
+                            <div class="bevel-plate telemetry-progress">
+                                <div class="plate-inner">
+                                    <div class="progress-head">
+                                        <span class="telemetry-label">STORY PROGRESS</span>
+                                        <strong id="menuProgressText">0 / 5</strong>
+                                    </div>
+                                    <div id="menuProgressPips" class="progress-pips" aria-hidden="true">
+                                        <span class="pip"></span>
+                                        <span class="pip"></span>
+                                        <span class="pip"></span>
+                                        <span class="pip"></span>
+                                        <span class="pip"></span>
+                                    </div>
+                                    <span id="menuTrophyBadge" class="trophy-badge hidden" title="Grand Boss Cleared">
+                                        <svg class="ic"><use href="#ic-trophy"></use></svg> CHAMPION
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Active Loadout Pedestal -->
+                        <div class="bevel-plate loadout-showcase">
+                            <div class="plate-inner loadout-inner">
+                                <div class="loadout-orb-bay">
+                                    <div class="orb-reticle" aria-hidden="true"></div>
+                                    <div id="menuOrbMount" class="showcase-orb-mount"></div>
+                                </div>
+
+                                <div class="loadout-info">
+                                    <div class="loadout-header-row">
+                                        <h2 id="menuOrbName">Normal Ball</h2>
+                                        <span id="menuOrbHp" class="stat-chip">100 HP</span>
+                                    </div>
+                                    <div id="menuOrbRole" class="loadout-role">Normal</div>
+                                    <div class="loadout-skill-block">
+                                        <strong id="menuOrbSkillName">Tidak Ada</strong>
+                                        <p id="menuOrbSkillDesc">Bola dasar tanpa skill khusus.</p>
+                                    </div>
+                                    <button id="menuQuickShopBtn" class="arcade-btn btn-steel btn-sm" type="button">
+                                        <span class="btn-face">
+                                            <svg class="ic"><use href="#ic-shop"></use></svg>
+                                            <span>GANTI ORB</span>
+                                        </span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Next Arena Mission Strip -->
+                        <div class="bevel-plate next-mission-plate">
+                            <div class="plate-inner next-mission-inner">
+                                <div class="next-mission-meta">
+                                    <span id="menuNextStageCode" class="mission-code">STAGE 01</span>
+                                    <strong id="menuNextStageTitle">CLASSIC EMPTY ARENA</strong>
+                                    <span id="menuNextStageReward" class="mission-reward">
+                                        <svg class="ic"><use href="#ic-coin"></use></svg> +60 GOLD
+                                    </span>
+                                </div>
+                                <button id="menuQuickPlayBtn" class="arcade-btn btn-emerald btn-sm" type="button">
+                                    <span class="btn-face">
+                                        <svg class="ic"><use href="#ic-play"></use></svg>
+                                        <span>MASUK</span>
+                                    </span>
+                                </button>
+                            </div>
+                        </div>
+                    </aside>
+                </section>
+
+                <!-- ================= STORY MODE ================= -->
+                <section id="storyMenu" class="screen story-screen" aria-label="Story Mode">
+                    <header class="screen-topbar">
+                        <button class="arcade-btn btn-steel btn-sm" id="storyBackBtn" type="button">
+                            <span class="btn-face">
+                                <svg class="ic"><use href="#ic-back"></use></svg>
+                                <span>KEMBALI</span>
+                            </span>
+                        </button>
+
+                        <div class="screen-title-banner">
+                            <h2>STORY MODE</h2>
+                        </div>
+
+                        <div class="topbar-right">
+                            <button id="storyEquippedBtn" class="bevel-plate equipped-chip" type="button" title="Ubah Skill Ball di Shop">
+                                <span class="plate-inner">
+                                    <span id="storyEquippedOrb" class="mini-orb-badge"></span>
+                                    <span class="equipped-chip-copy">
+                                        <small>LOADOUT</small>
+                                        <strong id="storyEquippedName">Normal Ball</strong>
+                                    </span>
+                                </span>
+                            </button>
+
+                            <div class="bevel-plate plate-gold wallet-compact">
+                                <div class="plate-inner">
+                                    <svg class="ic ic-coin"><use href="#ic-coin"></use></svg>
+                                    <strong data-gold-display>0</strong>
+                                </div>
+                            </div>
+                        </div>
+                    </header>
+
+                    <div class="story-workspace">
+                        <div class="stage-grid" role="list" aria-label="Daftar Stage Story Mode">
+                            <button class="stage-card selected" data-level="1" type="button">
+                                <span class="stage-card-inner">
+                                    <span class="stage-top-row">
+                                        <span class="stage-number">01</span>
+                                        <span class="stage-status">TERSEDIA</span>
+                                    </span>
+                                    <svg class="stage-schematic" aria-hidden="true"><use href="#ic-stage-1"></use></svg>
+                                    <strong>CLASSIC</strong>
+                                    <small>EMPTY ARENA</small>
+                                </span>
+                            </button>
+                            <button class="stage-card locked" data-level="2" type="button" disabled>
+                                <span class="stage-card-inner">
+                                    <span class="stage-top-row">
+                                        <span class="stage-number">02</span>
+                                        <span class="stage-status">TERKUNCI</span>
+                                    </span>
+                                    <svg class="stage-schematic" aria-hidden="true"><use href="#ic-stage-2"></use></svg>
+                                    <strong>WALL</strong>
+                                    <small>BARRIER ARENA</small>
+                                </span>
+                            </button>
+                            <button class="stage-card locked" data-level="3" type="button" disabled>
+                                <span class="stage-card-inner">
+                                    <span class="stage-top-row">
+                                        <span class="stage-number">03</span>
+                                        <span class="stage-status">TERKUNCI</span>
+                                    </span>
+                                    <svg class="stage-schematic" aria-hidden="true"><use href="#ic-stage-3"></use></svg>
+                                    <strong>PINBALL</strong>
+                                    <small>&amp; SPIKE ARENA</small>
+                                </span>
+                            </button>
+                            <button class="stage-card locked" data-level="4" type="button" disabled>
+                                <span class="stage-card-inner">
+                                    <span class="stage-top-row">
+                                        <span class="stage-number">04</span>
+                                        <span class="stage-status">TERKUNCI</span>
+                                    </span>
+                                    <svg class="stage-schematic" aria-hidden="true"><use href="#ic-stage-4"></use></svg>
+                                    <strong>SHIFTING</strong>
+                                    <small>TRAP ARENA</small>
+                                </span>
+                            </button>
+                            <button class="stage-card locked" data-level="5" type="button" disabled>
+                                <span class="stage-card-inner">
+                                    <span class="stage-top-row">
+                                        <span class="stage-number">05</span>
+                                        <span class="stage-status">TERKUNCI</span>
+                                    </span>
+                                    <svg class="stage-schematic" aria-hidden="true"><use href="#ic-stage-5"></use></svg>
+                                    <strong>GRAND BOSS</strong>
+                                    <small>BEST OF 3</small>
+                                </span>
+                            </button>
+                        </div>
+
+                        <!-- Selected Stage Briefing Deck -->
+                        <div class="bevel-plate stage-briefing">
+                            <div class="plate-inner stage-briefing-inner">
+                                <div class="brief-column brief-info">
+                                    <h3 id="stageBriefTitle">CLASSIC EMPTY ARENA</h3>
+                                    <p id="stageNotice">Stage 01 · CLASSIC EMPTY ARENA</p>
+                                    <div id="stageBriefTags" class="brief-tags"></div>
+                                </div>
+
+                                <div class="brief-column brief-enemies">
+                                    <span class="brief-heading">LAWAN ARENA</span>
+                                    <div id="stageEnemyList" class="enemy-preview-list"></div>
+                                </div>
+
+                                <div class="brief-column brief-action">
+                                    <div class="reward-summary">
+                                        <div class="reward-row">
+                                            <span>FIRST CLEAR</span>
+                                            <strong id="stageRewardFirst">60 GOLD</strong>
+                                        </div>
+                                        <div class="reward-row muted">
+                                            <span>REPLAY</span>
+                                            <strong id="stageRewardReplay">25 GOLD</strong>
+                                        </div>
+                                    </div>
+                                    <button id="playStageBtn" class="arcade-btn btn-emerald btn-lg" type="button">
+                                        <span class="btn-face">
+                                            <span>MASUK ARENA</span>
+                                            <svg class="ic"><use href="#ic-arrow-right"></use></svg>
+                                        </span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <p class="progress-note">Menangkan setiap stage untuk membuka arena berikutnya dan mengumpulkan Gold untuk Skill Ball baru.</p>
                     </div>
-                    <p class="settings-note">Musik mulai diputar setelah interaksi pertama. Tema menu dan arena saling terhubung dengan aransemen berbeda.</p>
-                </div>
-            </section>
+                </section>
 
-            <!-- SHOP -->
-            <section id="shopMenu" class="screen shop-screen">
-                <header class="shop-header">
-                    <button id="shopBackBtn" class="shop-back" type="button">← KEMBALI</button>
-                    <div class="shop-heading"><span class="shop-kicker">COLLECTION / LOADOUT</span><h2>SKILL BALL SHOP</h2></div>
-                    <div class="shop-wallet"><span class="wallet-icon">✦</span><div><small>YOUR GOLD</small><strong id="shopGold">0</strong></div></div>
-                </header>
-                <div class="shop-intro">
-                    <div><h3>BUILD YOUR LOADOUT</h3><p>Beli Skill Ball menggunakan Gold hasil Story Mode, lalu pilih EQUIP sebelum masuk arena.</p></div>
-                    <div class="shop-starter-note"><span>STARTER</span><strong>Normal Ball · Gratis</strong></div>
-                </div>
-                <div id="shopGrid" class="shop-grid" aria-live="polite"></div>
-            </section>
+                <!-- ================= SETTINGS ================= -->
+                <section id="settingsMenu" class="screen settings-screen" aria-label="Pengaturan Game">
+                    <header class="screen-topbar">
+                        <button class="arcade-btn btn-steel btn-sm" id="settingsBackBtn" type="button">
+                            <span class="btn-face">
+                                <svg class="ic"><use href="#ic-back"></use></svg>
+                                <span>KEMBALI</span>
+                            </span>
+                        </button>
 
-            <!-- ARENA GAMEPLAY -->
-            <section id="gameplayMenu" class="screen gameplay-screen">
-                <canvas id="battleCanvas" width="960" height="540" aria-label="OrbClash battle arena"></canvas>
-                <div class="battle-controls">
-                    <button id="restartBattleBtn" class="battle-control-btn" type="button">↻ ULANGI</button>
-                    <button id="leaveBattleBtn" class="battle-control-btn" type="button">✕ STORY</button>
-                </div>
-                <div id="powerupHud" class="powerup-hud" aria-label="Inventory power-up pemain">
-                    <div class="powerup-hud-title">POWER-UP INVENTORY <span>1 / 2 / 3</span></div>
-                    <div class="powerup-slots">
-                        <button class="powerup-slot" data-power="shield" type="button" title="Kebal: abaikan damage tabrakan dan hazard">
-                            <span class="powerup-icon">🛡️</span><span class="powerup-label">KEBAL<small id="timer-shield">READY</small></span><b id="count-shield">0</b>
+                        <div class="screen-title-banner">
+                            <h2>PENGATURAN</h2>
+                        </div>
+
+                        <div class="topbar-spacer" aria-hidden="true"></div>
+                    </header>
+
+                    <div class="settings-console">
+                        <!-- Left Panel: Audio Mixer -->
+                        <div class="bevel-plate settings-panel">
+                            <div class="plate-inner settings-panel-inner">
+                                <h3>AUDIO MIXER</h3>
+
+                                <div class="setting-item">
+                                    <div class="setting-label">
+                                        <button id="musicMuteBtn" class="icon-toggle-btn" type="button" aria-label="Bisukan atau aktifkan musik">
+                                            <svg class="ic"><use href="#ic-volume"></use></svg>
+                                        </button>
+                                        <span class="setting-name">MUSIK (BGM)</span>
+                                        <strong id="musicValue" class="setting-val">70%</strong>
+                                    </div>
+                                    <input class="armored-slider slider-blue" type="range" id="musicSlider" min="0" max="100" value="70">
+                                </div>
+
+                                <div class="setting-item">
+                                    <div class="setting-label">
+                                        <button id="sfxMuteBtn" class="icon-toggle-btn" type="button" aria-label="Bisukan atau aktifkan efek suara">
+                                            <svg class="ic"><use href="#ic-volume"></use></svg>
+                                        </button>
+                                        <span class="setting-name">EFEK SUARA (SFX)</span>
+                                        <strong id="sfxValue" class="setting-val">80%</strong>
+                                    </div>
+                                    <input class="armored-slider slider-orange" type="range" id="sfxSlider" min="0" max="100" value="80">
+                                </div>
+
+                                <div class="settings-test-row">
+                                    <button id="testSfxBtn" class="arcade-btn btn-indigo btn-sm" type="button">
+                                        <span class="btn-face">
+                                            <svg class="ic"><use href="#ic-volume"></use></svg>
+                                            <span>UJI EFEK SUARA</span>
+                                        </span>
+                                    </button>
+                                    <span class="settings-hint">Pengaturan tersimpan otomatis.</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Right Panel: Combat Controls & System -->
+                        <div class="bevel-plate settings-panel">
+                            <div class="plate-inner settings-panel-inner">
+                                <h3>KONTROL ARENA</h3>
+
+                                <div class="controls-list">
+                                    <div class="control-row">
+                                        <span class="keycap">MOUSE / TOUCH</span>
+                                        <span class="control-desc">Tahan &amp; arahkan bidikan, lepas untuk meluncurkan orb.</span>
+                                    </div>
+                                    <div class="control-row">
+                                        <span class="keycap-group">
+                                            <span class="keycap">1</span>
+                                            <span class="keycap">2</span>
+                                            <span class="keycap">3</span>
+                                        </span>
+                                        <span class="control-desc">Aktifkan Power-Up Kebal, Clash Boost, atau Phase saat bertarung.</span>
+                                    </div>
+                                </div>
+
+                                <div class="audio-info-box">
+                                    <strong>SISTEM AUDIO DINAMIS</strong>
+                                    <p class="settings-note">Musik aktif setelah interaksi pertama. Aransemen otomatis beralih dari tema Lobby ke tempo tinggi saat memasuki Arena Pertarungan.</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ================= SHOP ARMORY ================= -->
+                <section id="shopMenu" class="screen shop-screen" aria-label="Skill Ball Shop">
+                    <header class="screen-topbar">
+                        <button id="shopBackBtn" class="arcade-btn btn-steel btn-sm" type="button">
+                            <span class="btn-face">
+                                <svg class="ic"><use href="#ic-back"></use></svg>
+                                <span>KEMBALI</span>
+                            </span>
                         </button>
-                        <button class="powerup-slot" data-power="clash" type="button" title="Clash Boost: kecepatan +40% dan unggul dalam tabrakan">
-                            <span class="powerup-icon">⚡</span><span class="powerup-label">CLASH<small id="timer-clash">READY</small></span><b id="count-clash">0</b>
+
+                        <div class="screen-title-banner">
+                            <h2>SKILL BALL SHOP</h2>
+                            <span id="shopCollectionCount" class="collection-pill">1 / 11</span>
+                        </div>
+
+                        <div class="bevel-plate plate-gold shop-wallet">
+                            <div class="plate-inner">
+                                <svg class="ic ic-coin"><use href="#ic-coin"></use></svg>
+                                <div class="wallet-text">
+                                    <small>GOLD</small>
+                                    <strong id="shopGold">0</strong>
+                                </div>
+                            </div>
+                        </div>
+                    </header>
+
+                    <div class="shop-workspace">
+                        <!-- Left: Filter Tabs + Compact Orb Roster -->
+                        <div class="shop-roster-pane">
+                            <div class="shop-filter-bar" role="tablist" aria-label="Filter Skill Ball">
+                                <button class="shop-filter-btn active" data-filter="all" type="button" role="tab" aria-selected="true">SEMUA</button>
+                                <button class="shop-filter-btn" data-filter="owned" type="button" role="tab" aria-selected="false">DIMILIKI</button>
+                                <button class="shop-filter-btn" data-filter="locked" type="button" role="tab" aria-selected="false">BELUM DIMILIKI</button>
+                            </div>
+                            <div id="shopGrid" class="shop-grid" aria-live="polite"></div>
+                        </div>
+
+                        <!-- Right: Fixed High-Legibility Orb Inspector -->
+                        <aside id="shopInspector" class="bevel-plate shop-inspector" aria-label="Detail Skill Ball">
+                            <div class="plate-inner inspector-inner">
+                                <div class="inspector-hero">
+                                    <div id="inspectorOrbMount" class="inspector-orb-mount"></div>
+                                    <div class="inspector-title-col">
+                                        <span id="inspectorStatusBadge" class="status-tag">DIGUNAKAN</span>
+                                        <h3 id="inspectorName">Normal Ball</h3>
+                                        <span id="inspectorRole" class="inspector-role">Normal</span>
+                                    </div>
+                                </div>
+
+                                <div class="inspector-stat-block">
+                                    <div class="stat-bar-head">
+                                        <span>MAX HP</span>
+                                        <strong id="inspectorHpValue">100 HP</strong>
+                                    </div>
+                                    <div class="stat-bar-track">
+                                        <div id="inspectorHpFill" class="stat-bar-fill" style="width: 77%;"></div>
+                                    </div>
+                                </div>
+
+                                <div class="inspector-skill-box">
+                                    <div class="inspector-skill-head">
+                                        <div id="inspectorSkillIcon" class="skill-icon-box"></div>
+                                        <div>
+                                            <span class="skill-tag-label">SKILL UNIK</span>
+                                            <strong id="inspectorSkillName">Tidak Ada</strong>
+                                        </div>
+                                    </div>
+                                    <p id="inspectorSkillDesc">Bola dasar tanpa skill khusus.</p>
+                                </div>
+
+                                <div class="inspector-footer">
+                                    <div class="inspector-price-row">
+                                        <span>HARGA</span>
+                                        <strong id="inspectorPrice">GRATIS</strong>
+                                    </div>
+                                    <button id="inspectorActionBtn" class="arcade-btn btn-emerald btn-lg" type="button">
+                                        <span class="btn-face">SEDANG DIGUNAKAN</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </aside>
+                    </div>
+                </section>
+
+                <!-- ================= ARENA GAMEPLAY ================= -->
+                <section id="gameplayMenu" class="screen gameplay-screen" aria-label="Arena Pertarungan">
+                    <canvas id="battleCanvas" width="960" height="540" aria-label="OrbClash battle arena"></canvas>
+
+                    <div class="battle-controls">
+                        <button id="restartBattleBtn" class="arcade-btn btn-steel btn-xs" type="button" title="Ulangi stage">
+                            <span class="btn-face">
+                                <svg class="ic"><use href="#ic-replay"></use></svg>
+                                <span>ULANGI</span>
+                            </span>
                         </button>
-                        <button class="powerup-slot" data-power="phase" type="button" title="Phase: menembus lawan dan mengabaikan damage hazard">
-                            <span class="powerup-icon">👻</span><span class="powerup-label">PHASE<small id="timer-phase">READY</small></span><b id="count-phase">0</b>
+                        <button id="leaveBattleBtn" class="arcade-btn btn-crimson btn-xs" type="button" title="Kembali ke Story Mode">
+                            <span class="btn-face">
+                                <svg class="ic"><use href="#ic-close"></use></svg>
+                                <span>STORY</span>
+                            </span>
                         </button>
                     </div>
-                </div>
-            </section>
 
-            <!-- EXIT DIALOG -->
-            <div id="exitModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="exitTitle">
-                <div class="modal-box">
-                    <h2 id="exitTitle">KELUAR GAME?</h2>
-                    <p>Terima kasih telah bermain OrbClash! Silakan tutup tab browser untuk keluar.</p>
-                    <button id="closeModalBtn" class="menu-button primary" type="button">KEMBALI KE MENU</button>
+                    <!-- Docked Single-Row Power-Up Rail (Clears y=485 Arena Floor) -->
+                    <div id="powerupHud" class="powerup-hud" aria-label="Inventory power-up pemain">
+                        <div class="powerup-slots">
+                            <button class="powerup-slot slot-shield" data-power="shield" type="button" title="Kebal [1]: abaikan damage tabrakan dan hazard">
+                                <span class="slot-key">1</span>
+                                <span class="powerup-icon"><svg class="ic"><use href="#ic-shield"></use></svg></span>
+                                <span class="powerup-label">KEBAL<small id="timer-shield">READY</small></span>
+                                <b id="count-shield">0</b>
+                            </button>
+                            <button class="powerup-slot slot-clash" data-power="clash" type="button" title="Clash Boost [2]: kecepatan +40% dan unggul tabrakan">
+                                <span class="slot-key">2</span>
+                                <span class="powerup-icon"><svg class="ic"><use href="#ic-clash"></use></svg></span>
+                                <span class="powerup-label">CLASH<small id="timer-clash">READY</small></span>
+                                <b id="count-clash">0</b>
+                            </button>
+                            <button class="powerup-slot slot-phase" data-power="phase" type="button" title="Phase [3]: menembus lawan dan abaikan hazard">
+                                <span class="slot-key">3</span>
+                                <span class="powerup-icon"><svg class="ic"><use href="#ic-phase"></use></svg></span>
+                                <span class="powerup-label">PHASE<small id="timer-phase">READY</small></span>
+                                <b id="count-phase">0</b>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Interactive Match Result Overlay -->
+                    <div id="battleResultOverlay" class="result-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="resultTitle">
+                        <div class="bevel-plate result-card">
+                            <div class="plate-inner result-card-inner">
+                                <div id="resultBadge" class="result-crest">
+                                    <svg class="ic"><use href="#ic-trophy"></use></svg>
+                                </div>
+                                <h2 id="resultTitle">VICTORY!</h2>
+                                <p id="resultDetail" class="result-detail">Kamu memenangkan stage ini.</p>
+
+                                <div class="result-hp-compare">
+                                    <div class="result-fighter is-player">
+                                        <div class="fighter-row">
+                                            <span id="resultPlayerName">PLAYER</span>
+                                            <strong id="resultPlayerHp">100 HP</strong>
+                                        </div>
+                                        <div class="result-bar-track"><div id="resultPlayerBar" class="result-bar-fill"></div></div>
+                                    </div>
+                                    <div class="result-fighter is-ai">
+                                        <div class="fighter-row">
+                                            <span id="resultAiName">AI</span>
+                                            <strong id="resultAiHp">0 HP</strong>
+                                        </div>
+                                        <div class="result-bar-track"><div id="resultAiBar" class="result-bar-fill"></div></div>
+                                    </div>
+                                </div>
+
+                                <div id="resultRewardBox" class="result-reward hidden">
+                                    <svg class="ic ic-coin"><use href="#ic-coin"></use></svg>
+                                    <strong id="resultRewardAmount">+60 GOLD</strong>
+                                    <span id="resultTrophyNote" class="hidden">· TROFI GRAND BOSS DIRAIH!</span>
+                                </div>
+
+                                <div class="result-actions">
+                                    <button id="resultNextStageBtn" class="arcade-btn btn-emerald btn-md hidden" type="button">
+                                        <span class="btn-face">
+                                            <span>STAGE BERIKUTNYA</span>
+                                            <svg class="ic"><use href="#ic-arrow-right"></use></svg>
+                                        </span>
+                                    </button>
+                                    <button id="resultRematchBtn" class="arcade-btn btn-cobalt btn-md" type="button">
+                                        <span class="btn-face">
+                                            <svg class="ic"><use href="#ic-replay"></use></svg>
+                                            <span>ULANGI</span>
+                                        </span>
+                                    </button>
+                                    <button id="resultShopBtn" class="arcade-btn btn-gold btn-md" type="button">
+                                        <span class="btn-face">
+                                            <svg class="ic"><use href="#ic-shop"></use></svg>
+                                            <span>SHOP</span>
+                                        </span>
+                                    </button>
+                                    <button id="resultStoryBtn" class="arcade-btn btn-steel btn-md" type="button">
+                                        <span class="btn-face">
+                                            <span>STORY MODE</span>
+                                        </span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ================= EXIT MODAL ================= -->
+                <div id="exitModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="exitTitle">
+                    <div class="bevel-plate modal-box">
+                        <div class="plate-inner modal-box-inner">
+                            <div class="modal-icon">
+                                <svg class="ic"><use href="#ic-warn"></use></svg>
+                            </div>
+                            <h2 id="exitTitle">KELUAR GAME?</h2>
+                            <p>Terima kasih telah bermain OrbClash! Progres Gold, Story Mode, dan koleksi orb kamu sudah tersimpan otomatis. Tutup tab browser jika ingin keluar.</p>
+                            <button id="closeModalBtn" class="arcade-btn btn-emerald btn-md" type="button">
+                                <span class="btn-face">KEMBALI KE MENU</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ================= TOAST NOTIFICATION ================= -->
+                <div id="gameToast" class="game-toast" role="status" aria-live="polite"></div>
+
+                <!-- ================= SCENE TRANSITION ================= -->
+                <div id="sceneLoader" class="scene-loader" aria-hidden="true">
+                    <div class="loader-clash-emblem" aria-hidden="true">
+                        <span class="clash-wing wing-blue"></span>
+                        <span class="clash-core"></span>
+                        <span class="clash-wing wing-orange"></span>
+                    </div>
+                    <strong id="loadingLabel">MEMUAT ARENA</strong>
                 </div>
             </div>
-            <div id="gameToast" class="game-toast" role="status" aria-live="polite"></div>
-            <!-- SCENE TRANSITION LOADING SCREEN -->
-            <div id="sceneLoader" class="scene-loader" aria-hidden="true">
-                <div class="loader-orbit loader-orbit-one"></div>
-                <div class="loader-orbit loader-orbit-two"></div>
-                <div class="loader-core">●</div>
-                <div class="loader-copy">
-                    <span class="loader-kicker">ORBCLASH SYSTEM</span>
-                    <strong id="loadingLabel">PREPARING ARENA</strong>
-                    <span class="loader-subtitle">SYNCHRONIZING BATTLE DIMENSION</span>
-                </div>
-                <div class="loader-progress"><span></span></div>
-            </div>
-
         </div>
-        <footer class="game-footer"><span>ORBCLASH: SKILL ARENA</span><span>DEVELOPED WITH HTML5 CANVAS</span></footer>
+
+        <footer class="game-footer">
+            <span>ORBCLASH: SKILL ARENA · V0.2</span>
+            <span>BIDIK: MOUSE / TOUCH · POWER-UP: [1] [2] [3]</span>
+        </footer>
     </main>
 </body>
 </html>

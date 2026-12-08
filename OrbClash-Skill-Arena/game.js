@@ -43,38 +43,57 @@ function showScreen(target) {
     if (musicEngine) musicEngine.setMode(screen.id === "gameplayMenu" ? "arena" : "menu");
 
     const loader = document.getElementById("sceneLoader");
-    if (!loader) {
+    const useArenaTransition = screen.id === "gameplayMenu" || currentScreen?.id === "gameplayMenu";
+
+    function activateTargetScreen() {
         document.querySelectorAll(".screen").forEach(item => item.classList.remove("active"));
         screen.classList.add("active");
+        if (screen.id !== "gameplayMenu" && typeof hideBattleResultOverlay === "function") {
+            hideBattleResultOverlay();
+        }
+        if (screen.id === "mainMenu" && typeof updateMainMenuShowcase === "function") {
+            updateMainMenuShowcase();
+        }
+        if (screen.id === "storyMenu" && typeof updateStoryLoadoutChip === "function") {
+            updateStoryLoadoutChip();
+            updateStageCards();
+            updateStageSelection(selectedLevel);
+        }
+    }
+
+    if (!loader || !useArenaTransition) {
+        sceneTransitionToken++;
+        if (sceneTransitionTimer) clearTimeout(sceneTransitionTimer);
+        if (loader) loader.classList.remove("is-visible", "is-revealing");
+        activateTargetScreen();
         return;
     }
 
     const labels = {
-        mainMenu: "RETURNING TO MAIN MENU",
-        storyMenu: "LOADING STORY MODE",
-        settingsMenu: "OPENING SETTINGS",
-        shopMenu: "ENTERING SKILL BALL SHOP",
-        gameplayMenu: "PREPARING BATTLE ARENA"
+        mainMenu: "MENU UTAMA",
+        storyMenu: "STORY MODE",
+        settingsMenu: "PENGATURAN",
+        shopMenu: "SKILL BALL SHOP",
+        gameplayMenu: "MENYIAPKAN ARENA"
     };
     const label = document.getElementById("loadingLabel");
-    if (label) label.textContent = labels[screen.id] || "LOADING SCENE";
+    if (label) label.textContent = labels[screen.id] || "MEMUAT";
 
     const token = ++sceneTransitionToken;
     if (sceneTransitionTimer) clearTimeout(sceneTransitionTimer);
     loader.classList.remove("is-revealing");
     loader.classList.add("is-visible");
 
-    // A short branded loading overlay is used for every actual scene change.
+    // Branded clash wipe reserved for entering/exiting the Battle Arena.
     sceneTransitionTimer = setTimeout(() => {
         if (token !== sceneTransitionToken) return;
-        document.querySelectorAll(".screen").forEach(item => item.classList.remove("active"));
-        screen.classList.add("active");
+        activateTargetScreen();
         loader.classList.add("is-revealing");
         sceneTransitionTimer = setTimeout(() => {
             if (token !== sceneTransitionToken) return;
             loader.classList.remove("is-visible", "is-revealing");
-        }, 280);
-    }, 480);
+        }, 160);
+    }, 150);
 }
 
 function clamp(value, min, max) {
@@ -743,12 +762,28 @@ const SKILL_EFFECT_IMAGES = Object.fromEntries(
 );
 
 const STAGES = {
-    1: { title: "CLASSIC EMPTY ARENA", subtitle: "Normal Ball vs Normal Ball", ai: ["normal"], reward: 60, replay: 25, background: "#111f32" },
-    2: { title: "WALL BARRIER ARENA", subtitle: "AI Volt / Blaze", ai: ["volt", "blaze"], reward: 90, replay: 40, background: "#111f32" },
-    3: { title: "PINBALL & SPIKE ARENA", subtitle: "AI Bastion / Vampire", ai: ["bastion", "vampire"], reward: 130, replay: 60, background: "#111f32" },
-    4: { title: "SHIFTING TRAP ARENA", subtitle: "AI Laser / Frost", ai: ["laser", "frost"], reward: 180, replay: 85, background: "#111f32" },
-    5: { title: "GRAND BOSS ARENA", subtitle: "Boss GreatSword / Arcane · Best of 3", ai: ["greatsword", "arcane"], reward: 260, replay: 120, background: "#111f32" }
+    1: { title: "CLASSIC EMPTY ARENA", subtitle: "Duel Klasik · Normal Ball vs Normal Ball", ai: ["normal"], reward: 60, replay: 25, background: "#0e1a2d", tags: [{ text: "DUEL KLASIK" }, { text: "ARENA TERBUKA" }] },
+    2: { title: "WALL BARRIER ARENA", subtitle: "AI Acak: Volt Ball atau Blaze Ball", ai: ["volt", "blaze"], reward: 90, replay: 40, background: "#0e1a2d", tags: [{ text: "WALL BARRIER" }, { text: "RICOCHET" }] },
+    3: { title: "PINBALL & SPIKE ARENA", subtitle: "AI Acak: Bastion Ball atau Vampire Ball", ai: ["bastion", "vampire"], reward: 130, replay: 60, background: "#0e1a2d", tags: [{ text: "PINBALL BUMPER" }, { text: "SPIKE HAZARD", hazard: true }] },
+    4: { title: "SHIFTING TRAP ARENA", subtitle: "AI Acak: Laser Ball atau Frost Ball", ai: ["laser", "frost"], reward: 180, replay: 85, background: "#0e1a2d", tags: [{ text: "DINDING BERGERAK", hazard: true }, { text: "SPIKE BERKALA", hazard: true }] },
+    5: { title: "GRAND BOSS ARENA", subtitle: "Boss GreatSword / Arcane · Best of 3", ai: ["greatsword", "arcane"], reward: 260, replay: 120, background: "#0f192c", tags: [{ text: "BEST OF 3" }, { text: "+20% BOSS HP", hazard: true }, { text: "ALL HAZARDS", hazard: true }] }
 };
+
+const MAX_BALL_HP = Math.max(...BALLS.map(b => b.hp));
+
+function createOrbVisualHTML(ballId, imgClass = "orb-sprite-img") {
+    const config = getBallConfig(ballId);
+    const skinSpec = BALL_SKIN_SPECS[config.id];
+    if (skinSpec) {
+        return `<img class="${imgClass}" src="${skinSpec.src}" alt="${config.name}" draggable="false">`;
+    }
+    return `<span class="orb-normal-emblem" aria-hidden="true"></span>`;
+}
+
+function getSkillSpriteSrc(ballId) {
+    if (ballId === "arcane") return SKILL_SPRITE_SRCS.fireball;
+    return SKILL_SPRITE_SRCS[ballId] || null;
+}
 
 const POWERUPS = {
     shield: { id: "shield", name: "KEBAL", icon: "🛡️", color: "#38bdf8", duration: 5.5, description: "Kebal dari damage tabrakan dan obstacle selama 5,5 detik." },
@@ -811,40 +846,165 @@ function getBallConfig(id) {
     return BALLS.find(ball => ball.id === normalizeBallId(id)) || BALLS[0];
 }
 
+let inspectedBallId = saveData.equipped || "normal";
+let shopFilter = "all";
+
+function renderShopInspector() {
+    const ball = getBallConfig(inspectedBallId);
+    const owned = saveData.owned.includes(ball.id);
+    const equipped = saveData.equipped === ball.id;
+    const canAfford = saveData.gold >= ball.price;
+
+    const orbMount = document.getElementById("inspectorOrbMount");
+    const statusBadge = document.getElementById("inspectorStatusBadge");
+    const nameEl = document.getElementById("inspectorName");
+    const roleEl = document.getElementById("inspectorRole");
+    const hpVal = document.getElementById("inspectorHpValue");
+    const hpFill = document.getElementById("inspectorHpFill");
+    const skillIcon = document.getElementById("inspectorSkillIcon");
+    const skillName = document.getElementById("inspectorSkillName");
+    const skillDesc = document.getElementById("inspectorSkillDesc");
+    const priceEl = document.getElementById("inspectorPrice");
+    const actionBtn = document.getElementById("inspectorActionBtn");
+    if (!orbMount || !actionBtn) return;
+
+    orbMount.style.setProperty("--inspect-color", ball.color);
+    orbMount.innerHTML = createOrbVisualHTML(ball.id);
+    const inspectorEl = document.getElementById("shopInspector");
+    if (inspectorEl) inspectorEl.style.setProperty("--inspect-color", ball.color);
+
+    if (statusBadge) {
+        statusBadge.textContent = equipped ? "SEDANG DIGUNAKAN" : owned ? "SUDAH DIMILIKI" : "TERKUNCI";
+        statusBadge.className = `status-tag${equipped ? " is-equipped" : owned ? " is-owned" : ""}`;
+    }
+    if (nameEl) nameEl.textContent = ball.name;
+    if (roleEl) roleEl.textContent = ball.role;
+    if (hpVal) hpVal.textContent = `${ball.hp} HP`;
+    if (hpFill) hpFill.style.width = `${Math.round((ball.hp / MAX_BALL_HP) * 100)}%`;
+
+    if (skillIcon) {
+        const spriteSrc = getSkillSpriteSrc(ball.id);
+        skillIcon.innerHTML = spriteSrc
+            ? `<img src="${spriteSrc}" alt="${ball.skill}" draggable="false">`
+            : `<svg class="ic"><use href="#ic-shield"></use></svg>`;
+    }
+    if (skillName) skillName.textContent = ball.skill;
+    if (skillDesc) skillDesc.textContent = ball.description;
+
+    if (priceEl) {
+        if (owned) {
+            priceEl.innerHTML = `<svg class="ic"><use href="#ic-check"></use></svg> KOLEKSI`;
+        } else if (ball.price === 0) {
+            priceEl.textContent = "GRATIS";
+        } else {
+            priceEl.innerHTML = `<svg class="ic ic-coin"><use href="#ic-coin"></use></svg> ${ball.price.toLocaleString("id-ID")} GOLD`;
+        }
+    }
+
+    actionBtn.className = `arcade-btn btn-lg ${equipped ? "btn-emerald" : owned ? "btn-cobalt" : "btn-gold"}`;
+    actionBtn.disabled = equipped || (!owned && !canAfford);
+    const face = actionBtn.querySelector(".btn-face");
+    if (face) {
+        if (equipped) {
+            face.innerHTML = `<svg class="ic"><use href="#ic-check"></use></svg><span>SEDANG DIGUNAKAN</span>`;
+        } else if (owned) {
+            face.innerHTML = `<svg class="ic"><use href="#ic-play"></use></svg><span>EQUIP ORB INI</span>`;
+        } else if (canAfford) {
+            face.innerHTML = `<svg class="ic"><use href="#ic-coin"></use></svg><span>BELI · ${ball.price} GOLD</span>`;
+        } else {
+            face.innerHTML = `<svg class="ic"><use href="#ic-lock"></use></svg><span>GOLD KURANG (${ball.price})</span>`;
+        }
+    }
+    actionBtn.onclick = () => {
+        if (equipped) return;
+        if (owned) equipBall(ball.id);
+        else buyBall(ball.id);
+    };
+}
+
 function renderShop() {
     const grid = document.getElementById("shopGrid");
     const goldLabel = document.getElementById("shopGold");
+    const countLabel = document.getElementById("shopCollectionCount");
     if (!grid || !goldLabel) return;
     goldLabel.textContent = saveData.gold.toLocaleString("id-ID");
+    if (countLabel) countLabel.textContent = `${saveData.owned.length} / ${BALLS.length}`;
     grid.innerHTML = "";
 
-    BALLS.forEach(ball => {
+    const filteredBalls = BALLS.filter(ball => {
+        const owned = saveData.owned.includes(ball.id);
+        if (shopFilter === "owned") return owned;
+        if (shopFilter === "locked") return !owned;
+        return true;
+    });
+
+    if (!filteredBalls.length) {
+        const empty = document.createElement("div");
+        empty.className = "shop-empty-state";
+        empty.textContent = shopFilter === "locked"
+            ? "Semua Skill Ball sudah kamu miliki!"
+            : "Tidak ada Skill Ball di kategori ini.";
+        grid.appendChild(empty);
+        renderShopInspector();
+        return;
+    }
+
+    if (!filteredBalls.some(b => b.id === inspectedBallId)) {
+        inspectedBallId = filteredBalls[0].id;
+    }
+
+    filteredBalls.forEach(ball => {
         const owned = saveData.owned.includes(ball.id);
         const equipped = saveData.equipped === ball.id;
-        const skinSpec = BALL_SKIN_SPECS[ball.id];
-        const orbVisual = skinSpec
-            ? `<img class="shop-orb-img" src="${skinSpec.src}" alt="${ball.name}" draggable="false">`
-            : ball.icon;
-        const card = document.createElement("article");
-        card.className = `shop-card${owned ? " is-owned" : ""}${equipped ? " is-equipped" : ""}`;
+        const selected = inspectedBallId === ball.id;
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = `shop-card${owned ? " is-owned" : ""}${equipped ? " is-equipped" : ""}${selected ? " is-selected" : ""}`;
+        card.dataset.ball = ball.id;
+
+        const metaLabel = equipped
+            ? `<svg class="ic"><use href="#ic-check"></use></svg> AKTIF`
+            : owned
+                ? `DIMILIKI`
+                : `<svg class="ic"><use href="#ic-coin"></use></svg> ${ball.price}`;
+
         card.innerHTML = `
-            <div class="shop-orb${skinSpec ? " has-skin" : ""}" style="--orb-color:${ball.color}">${orbVisual}</div>
-            <div class="shop-card-tag">${owned ? (equipped ? "SEDANG DIGUNAKAN" : "SUDAH DIMILIKI") : "SKILL BALL"}</div>
-            <h3>${ball.name}</h3>
-            <p class="shop-role">${ball.role} · ${ball.hp} HP</p>
-            <div class="shop-skill"><strong>${ball.skill}</strong><span>${ball.description}</span></div>
-            <div class="shop-price">${owned ? "KOLEKSI" : (ball.price === 0 ? "GRATIS" : `🪙 ${ball.price} GOLD`)}</div>
-            <button class="shop-action ${equipped ? "is-equipped" : owned ? "equip" : "buy"}" data-ball="${ball.id}" ${equipped ? "disabled" : (!owned && saveData.gold < ball.price ? "disabled" : "")}>
-                ${equipped ? "DIGUNAKAN" : owned ? "EQUIP" : "BELI"}
-            </button>
+            <span class="shop-card-inner">
+                <span class="shop-orb">${createOrbVisualHTML(ball.id, "shop-orb-img")}</span>
+                <h3>${ball.name.replace(" Ball", "")}</h3>
+                <span class="shop-tile-meta">${metaLabel}</span>
+            </span>
         `;
-        const button = card.querySelector("button");
-        if (!equipped && button) {
-            button.addEventListener("click", () => owned ? equipBall(ball.id) : buyBall(ball.id));
-        }
+
+        card.addEventListener("click", () => {
+            inspectedBallId = ball.id;
+            sfxEngine.play("buttonClick");
+            grid.querySelectorAll(".shop-card").forEach(el => {
+                el.classList.toggle("is-selected", el.dataset.ball === ball.id);
+            });
+            renderShopInspector();
+        });
+        card.addEventListener("dblclick", () => {
+            if (owned && !equipped) equipBall(ball.id);
+        });
         grid.appendChild(card);
     });
+
+    renderShopInspector();
 }
+
+document.querySelectorAll(".shop-filter-btn[data-filter]").forEach(btn => {
+    btn.addEventListener("click", () => {
+        shopFilter = btn.dataset.filter || "all";
+        document.querySelectorAll(".shop-filter-btn[data-filter]").forEach(item => {
+            const active = item === btn;
+            item.classList.toggle("active", active);
+            item.setAttribute("aria-selected", String(active));
+        });
+        sfxEngine.play("buttonClick");
+        renderShop();
+    });
+});
 
 function shopToast(message) {
     const toast = document.getElementById("gameToast");
@@ -867,6 +1027,7 @@ function buyBall(id) {
     persistSave();
     renderShop();
     updateGoldDisplays();
+    updateMainMenuShowcase();
     sfxEngine.play("coin");
     shopToast(ball.name + " berhasil dibeli!");
 }
@@ -877,6 +1038,8 @@ function equipBall(id) {
     saveData.equipped = ball.id;
     persistSave();
     renderShop();
+    updateMainMenuShowcase();
+    updateStoryLoadoutChip();
     sfxEngine.play("buttonConfirm");
     shopToast(ball.name + " dipilih untuk pertandingan berikutnya.");
 }
@@ -900,8 +1063,68 @@ function awardStageWin(stage) {
     persistSave();
     updateStageCards();
     updateGoldDisplays();
+    updateMainMenuShowcase();
     sfxEngine.play("coin");
     return reward;
+}
+
+function getNextTargetStage() {
+    for (let lvl = 1; lvl <= 5; lvl++) {
+        if (!saveData.clearedStages.includes(lvl)) return lvl;
+    }
+    return 5;
+}
+
+function updateMainMenuShowcase() {
+    const equipped = getBallConfig(saveData.equipped);
+    const orbMount = document.getElementById("menuOrbMount");
+    const orbName = document.getElementById("menuOrbName");
+    const orbRole = document.getElementById("menuOrbRole");
+    const orbHp = document.getElementById("menuOrbHp");
+    const orbSkillName = document.getElementById("menuOrbSkillName");
+    const orbSkillDesc = document.getElementById("menuOrbSkillDesc");
+
+    if (orbMount) orbMount.innerHTML = createOrbVisualHTML(equipped.id);
+    if (orbName) orbName.textContent = equipped.name;
+    if (orbRole) orbRole.textContent = equipped.role;
+    if (orbHp) orbHp.textContent = `${equipped.hp} HP`;
+    if (orbSkillName) orbSkillName.textContent = equipped.skill;
+    if (orbSkillDesc) orbSkillDesc.textContent = equipped.description;
+
+    const clearedCount = saveData.clearedStages.length;
+    const progressText = document.getElementById("menuProgressText");
+    if (progressText) progressText.textContent = `${clearedCount} / 5`;
+
+    const nextStage = getNextTargetStage();
+    const pips = document.querySelectorAll("#menuProgressPips .pip");
+    pips.forEach((pip, index) => {
+        const lvl = index + 1;
+        pip.classList.toggle("is-cleared", saveData.clearedStages.includes(lvl));
+        pip.classList.toggle("is-current", !saveData.clearedStages.includes(lvl) && lvl === nextStage);
+    });
+
+    const trophyBadge = document.getElementById("menuTrophyBadge");
+    if (trophyBadge) trophyBadge.classList.toggle("hidden", !saveData.trophy);
+
+    const stageData = STAGES[nextStage];
+    const codeEl = document.getElementById("menuNextStageCode");
+    const titleEl = document.getElementById("menuNextStageTitle");
+    const rewardEl = document.getElementById("menuNextStageReward");
+    const clearedAll = clearedCount >= 5;
+    if (codeEl) codeEl.textContent = clearedAll ? "STAGE 05 · REPLAY" : `STAGE ${String(nextStage).padStart(2, "0")} TERSEDIA`;
+    if (titleEl) titleEl.textContent = stageData.title;
+    if (rewardEl) {
+        const goldVal = clearedAll ? stageData.replay : stageData.reward;
+        rewardEl.innerHTML = `<svg class="ic"><use href="#ic-coin"></use></svg> +${goldVal} GOLD`;
+    }
+}
+
+function updateStoryLoadoutChip() {
+    const equipped = getBallConfig(saveData.equipped);
+    const orbEl = document.getElementById("storyEquippedOrb");
+    const nameEl = document.getElementById("storyEquippedName");
+    if (orbEl) orbEl.innerHTML = createOrbVisualHTML(equipped.id);
+    if (nameEl) nameEl.textContent = equipped.name;
 }
 
 function updateStageCards() {
@@ -929,17 +1152,74 @@ function updateStageSelection(level) {
     selectedLevel = level;
     stageCards.forEach(card => card.classList.toggle("selected", Number(card.dataset.level) === level));
     const data = STAGES[level];
-    if (stageNotice) stageNotice.textContent = `Stage ${String(level).padStart(2, "0")} · ${data.title}${saveData.clearedStages.includes(level) ? " · REPLAY" : ""}`;
+    const cleared = saveData.clearedStages.includes(level);
+    if (stageNotice) stageNotice.textContent = `${data.subtitle}${cleared ? " · REPLAY MODE" : ""}`;
+
+    const briefTitle = document.getElementById("stageBriefTitle");
+    if (briefTitle) briefTitle.textContent = `STAGE ${String(level).padStart(2, "0")} · ${data.title}`;
+
+    const tagsEl = document.getElementById("stageBriefTags");
+    if (tagsEl) {
+        tagsEl.innerHTML = (data.tags || []).map(tag =>
+            `<span class="brief-tag${tag.hazard ? " is-hazard" : ""}">${tag.text}</span>`
+        ).join("");
+    }
+
+    const enemyList = document.getElementById("stageEnemyList");
+    if (enemyList) {
+        enemyList.innerHTML = data.ai.map(aiId => {
+            const cfg = getBallConfig(aiId);
+            const hp = Math.round(cfg.hp * (level === 5 ? 1.2 : 1));
+            return `
+                <div class="enemy-chip">
+                    <span class="enemy-chip-orb">${createOrbVisualHTML(cfg.id)}</span>
+                    <span class="enemy-chip-copy">
+                        <strong>${cfg.name.replace(" Ball", "")}</strong>
+                        <small>${hp} HP · ${cfg.role}</small>
+                    </span>
+                </div>
+            `;
+        }).join("");
+    }
+
+    const rewardFirst = document.getElementById("stageRewardFirst");
+    const rewardReplay = document.getElementById("stageRewardReplay");
+    if (rewardFirst) rewardFirst.textContent = `+${data.reward} GOLD`;
+    if (rewardReplay) rewardReplay.textContent = `+${data.replay} GOLD`;
 }
 
 document.getElementById("startBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); showScreen("storyMenu"); });
-document.getElementById("shopBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); renderShop(); showScreen("shopMenu"); });
+document.getElementById("shopBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); inspectedBallId = saveData.equipped; renderShop(); showScreen("shopMenu"); });
 document.getElementById("settingsBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); showScreen("settingsMenu"); });
 document.getElementById("exitBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); document.getElementById("exitModal").classList.remove("hidden"); });
 document.getElementById("closeModalBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); document.getElementById("exitModal").classList.add("hidden"); });
 document.getElementById("storyBackBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); showScreen("mainMenu"); });
 document.getElementById("settingsBackBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); showScreen("mainMenu"); });
 document.getElementById("shopBackBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); showScreen("mainMenu"); });
+
+const menuGoldBtn = document.getElementById("menuGoldBtn");
+const menuQuickShopBtn = document.getElementById("menuQuickShopBtn");
+const menuQuickPlayBtn = document.getElementById("menuQuickPlayBtn");
+const storyEquippedBtn = document.getElementById("storyEquippedBtn");
+
+[menuGoldBtn, menuQuickShopBtn, storyEquippedBtn].forEach(btn => {
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+        sfxEngine.play("buttonClick");
+        inspectedBallId = saveData.equipped;
+        renderShop();
+        showScreen("shopMenu");
+    });
+});
+
+if (menuQuickPlayBtn) {
+    menuQuickPlayBtn.addEventListener("click", () => {
+        sfxEngine.play("buttonConfirm");
+        const nextStage = getNextTargetStage();
+        updateStageSelection(nextStage);
+        startStage(nextStage);
+    });
+}
 
 stageCards.forEach(card => {
     card.addEventListener("click", () => {
@@ -963,43 +1243,183 @@ const musicSlider = document.getElementById("musicSlider");
 const sfxSlider = document.getElementById("sfxSlider");
 const musicValue = document.getElementById("musicValue");
 const sfxValue = document.getElementById("sfxValue");
+const musicMuteBtn = document.getElementById("musicMuteBtn");
+const sfxMuteBtn = document.getElementById("sfxMuteBtn");
+const testSfxBtn = document.getElementById("testSfxBtn");
+let lastNonZeroMusic = getSavedVolume("orbclashMusic", 70) || 70;
+let lastNonZeroSfx = getSavedVolume("orbclashSFX", 80) || 80;
+
 musicSlider.value = getSavedVolume("orbclashMusic", 70);
 sfxSlider.value = getSavedVolume("orbclashSFX", 80);
-function updateMusic() { musicValue.textContent = `${musicSlider.value}%`; localStorage.setItem("orbclashMusic", musicSlider.value); musicEngine.setVolume(musicSlider.value); }
-function updateSFX() { sfxValue.textContent = `${sfxSlider.value}%`; localStorage.setItem("orbclashSFX", sfxSlider.value); sfxEngine.setVolume(sfxSlider.value); }
+
+function syncMuteButton(btn, volume) {
+    if (!btn) return;
+    const muted = Number(volume) <= 0;
+    btn.classList.toggle("is-muted", muted);
+    const useEl = btn.querySelector("use");
+    if (useEl) useEl.setAttribute("href", muted ? "#ic-mute" : "#ic-volume");
+}
+
+function updateMusic() {
+    const val = Number(musicSlider.value);
+    if (val > 0) lastNonZeroMusic = val;
+    musicValue.textContent = `${val}%`;
+    musicSlider.style.setProperty("--slider-pct", `${val}%`);
+    localStorage.setItem("orbclashMusic", val);
+    musicEngine.setVolume(val);
+    syncMuteButton(musicMuteBtn, val);
+}
+function updateSFX() {
+    const val = Number(sfxSlider.value);
+    if (val > 0) lastNonZeroSfx = val;
+    sfxValue.textContent = `${val}%`;
+    sfxSlider.style.setProperty("--slider-pct", `${val}%`);
+    localStorage.setItem("orbclashSFX", val);
+    sfxEngine.setVolume(val);
+    syncMuteButton(sfxMuteBtn, val);
+}
+
 musicSlider.addEventListener("input", updateMusic);
 sfxSlider.addEventListener("input", updateSFX);
+
+if (musicMuteBtn) {
+    musicMuteBtn.addEventListener("click", () => {
+        musicSlider.value = Number(musicSlider.value) > 0 ? 0 : lastNonZeroMusic;
+        updateMusic();
+        sfxEngine.play("buttonClick");
+    });
+}
+if (sfxMuteBtn) {
+    sfxMuteBtn.addEventListener("click", () => {
+        sfxSlider.value = Number(sfxSlider.value) > 0 ? 0 : lastNonZeroSfx;
+        updateSFX();
+        if (Number(sfxSlider.value) > 0) sfxEngine.play("buttonClick");
+    });
+}
+if (testSfxBtn) {
+    testSfxBtn.addEventListener("click", () => {
+        sfxEngine.play("buttonConfirm");
+        shopToast(`Efek suara diuji pada volume ${sfxSlider.value}%.`);
+    });
+}
 updateMusic(); updateSFX();
 
 /* =========================================================
-   6. MENU BACKGROUND ANIMATION
+   6. MENU BACKGROUND ANIMATION — ORBITAL ARENA DECK
 ========================================================= */
-const decorativeBalls = [
-    { x: 220, y: 320, radius: 28, color: "#169EFF", vx: 35, vy: 20 },
-    { x: 740, y: 260, radius: 28, color: "#FF405F", vx: -30, vy: 25 }
-];
+const menuShards = Array.from({ length: 18 }, (_, i) => ({
+    x: randomBetween(40, WIDTH - 40),
+    y: randomBetween(40, HEIGHT - 40),
+    size: randomBetween(4, 9),
+    vy: randomBetween(-14, -5),
+    vx: randomBetween(-6, 6),
+    angle: randomBetween(0, Math.PI * 2),
+    spin: randomBetween(-0.8, 0.8),
+    side: i % 2 === 0 ? "blue" : "orange",
+    alpha: randomBetween(0.22, 0.52)
+}));
+let menuBgTime = 0;
+
+function traceChamferRect(ctx, x, y, w, h, cut) {
+    const c = Math.min(cut, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + c, y);
+    ctx.lineTo(x + w - c, y);
+    ctx.lineTo(x + w, y + c);
+    ctx.lineTo(x + w, y + h - c);
+    ctx.lineTo(x + w - c, y + h);
+    ctx.lineTo(x + c, y + h);
+    ctx.lineTo(x, y + h - c);
+    ctx.lineTo(x, y + c);
+    ctx.closePath();
+}
+
 function drawMenuBackground() {
-    const gradient = menuCtx.createLinearGradient(0, 0, 0, HEIGHT);
-    gradient.addColorStop(0, "#101F35"); gradient.addColorStop(1, "#080F1D");
-    menuCtx.fillStyle = gradient; menuCtx.fillRect(0, 0, WIDTH, HEIGHT);
-    menuCtx.strokeStyle = "rgba(60,140,200,.07)"; menuCtx.lineWidth = 1;
-    for (let x = 0; x <= WIDTH; x += 40) { menuCtx.beginPath(); menuCtx.moveTo(x, 0); menuCtx.lineTo(x, HEIGHT); menuCtx.stroke(); }
-    for (let y = 0; y <= HEIGHT; y += 40) { menuCtx.beginPath(); menuCtx.moveTo(0, y); menuCtx.lineTo(WIDTH, y); menuCtx.stroke(); }
-    menuCtx.strokeStyle = "rgba(46,132,197,.12)"; menuCtx.strokeRect(25, 25, WIDTH - 50, HEIGHT - 50);
-    menuCtx.strokeStyle = "rgba(47,155,255,.12)";
-    [125, 175].forEach(radius => { menuCtx.beginPath(); menuCtx.arc(WIDTH / 2, HEIGHT / 2, radius, 0, Math.PI * 2); menuCtx.stroke(); });
-    decorativeBalls.forEach(ball => {
-        const ballGradient = menuCtx.createRadialGradient(ball.x - 8, ball.y - 8, 2, ball.x, ball.y, ball.radius);
-        ballGradient.addColorStop(0, "#fff"); ballGradient.addColorStop(.3, ball.color); ballGradient.addColorStop(1, "#101c30");
-        menuCtx.save(); menuCtx.shadowColor = ball.color; menuCtx.shadowBlur = 25;
-        menuCtx.beginPath(); menuCtx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2); menuCtx.fillStyle = ballGradient; menuCtx.fill(); menuCtx.restore();
+    const base = menuCtx.createLinearGradient(0, 0, WIDTH, HEIGHT);
+    base.addColorStop(0, "#0e1d36");
+    base.addColorStop(0.5, "#0b1526");
+    base.addColorStop(1, "#131826");
+    menuCtx.fillStyle = base;
+    menuCtx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    // Split clash atmosphere echoing orbclash-logo.webp (cobalt left, flame right)
+    const blueGlow = menuCtx.createRadialGradient(210, 250, 20, 210, 250, 360);
+    blueGlow.addColorStop(0, "rgba(42, 157, 244, 0.16)");
+    blueGlow.addColorStop(1, "rgba(42, 157, 244, 0)");
+    menuCtx.fillStyle = blueGlow;
+    menuCtx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    const orangeGlow = menuCtx.createRadialGradient(770, 270, 20, 770, 270, 340);
+    orangeGlow.addColorStop(0, "rgba(234, 88, 38, 0.14)");
+    orangeGlow.addColorStop(1, "rgba(234, 88, 38, 0)");
+    menuCtx.fillStyle = orangeGlow;
+    menuCtx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    // Subtle diagonal clash seam
+    menuCtx.save();
+    menuCtx.strokeStyle = "rgba(135, 169, 209, 0.08)";
+    menuCtx.lineWidth = 1.5;
+    menuCtx.beginPath();
+    menuCtx.moveTo(465, 0);
+    menuCtx.lineTo(415, HEIGHT);
+    menuCtx.stroke();
+    menuCtx.restore();
+
+    // Chamfered architectural perimeter lines
+    menuCtx.save();
+    traceChamferRect(menuCtx, 18, 18, WIDTH - 36, HEIGHT - 36, 18);
+    menuCtx.strokeStyle = "rgba(135, 169, 209, 0.13)";
+    menuCtx.lineWidth = 1.25;
+    menuCtx.stroke();
+    menuCtx.restore();
+
+    // Faint orbital arcs anchored gently behind the right showcase dock
+    menuCtx.save();
+    menuCtx.translate(680, 270);
+    menuCtx.strokeStyle = "rgba(108, 202, 255, 0.09)";
+    menuCtx.lineWidth = 1.2;
+    menuCtx.beginPath();
+    menuCtx.arc(0, 0, 185, 0, Math.PI * 2);
+    menuCtx.stroke();
+    menuCtx.rotate(menuBgTime * 0.12);
+    menuCtx.setLineDash([28, 18]);
+    menuCtx.strokeStyle = "rgba(247, 154, 59, 0.12)";
+    menuCtx.beginPath();
+    menuCtx.arc(0, 0, 228, 0, Math.PI * 2);
+    menuCtx.stroke();
+    menuCtx.setLineDash([]);
+    menuCtx.restore();
+
+    // Drifting faceted crystal shards (matching shards in orbclash-logo.webp)
+    menuShards.forEach(s => {
+        menuCtx.save();
+        menuCtx.translate(s.x, s.y);
+        menuCtx.rotate(s.angle);
+        menuCtx.globalAlpha = s.alpha;
+        menuCtx.fillStyle = s.side === "blue" ? "#6ccaff" : "#f79a3b";
+        menuCtx.beginPath();
+        menuCtx.moveTo(0, -s.size);
+        menuCtx.lineTo(s.size * 0.58, 0);
+        menuCtx.lineTo(0, s.size);
+        menuCtx.lineTo(-s.size * 0.58, 0);
+        menuCtx.closePath();
+        menuCtx.fill();
+        menuCtx.restore();
     });
 }
+
 function updateMenuAnimation(dt) {
-    decorativeBalls.forEach(ball => {
-        ball.x += ball.vx * dt; ball.y += ball.vy * dt;
-        if (ball.x - ball.radius < 40 || ball.x + ball.radius > WIDTH - 40) ball.vx *= -1;
-        if (ball.y - ball.radius < 40 || ball.y + ball.radius > HEIGHT - 40) ball.vy *= -1;
+    menuBgTime += dt;
+    menuShards.forEach(s => {
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.angle += s.spin * dt;
+        if (s.y < -15) {
+            s.y = HEIGHT + 15;
+            s.x = randomBetween(40, WIDTH - 40);
+        }
+        if (s.x < -15) s.x = WIDTH + 15;
+        if (s.x > WIDTH + 15) s.x = -15;
     });
 }
 
@@ -1082,11 +1502,13 @@ function startStage(stageNumber) {
     battle.rewardGiven = false;
     battle.reward = 0;
     battle.active = true;
+    hideBattleResultOverlay();
     startBattleRound();
     showScreen("gameplayMenu");
 }
 
 function startBattleRound() {
+    hideBattleResultOverlay();
     applyBallConfig(playerBall, saveData.equipped, false);
     const aiId = getStageAI(battle.stage, battle.round);
     applyBallConfig(aiBall, aiId, battle.stage === 5);
@@ -1146,30 +1568,89 @@ function getStageGeometry() {
 
 function drawStageObstacles() {
     const geometry = getStageGeometry();
-    // Walls
+    // Armored Chamfered Steel Walls
     geometry.walls.forEach(wall => {
         battleCtx.save();
-        battleCtx.fillStyle = "#31506e";
-        battleCtx.shadowColor = "#259bff"; battleCtx.shadowBlur = 12;
-        battleCtx.fillRect(wall.x, wall.y, wall.w, wall.h);
-        battleCtx.shadowBlur = 0;
-        battleCtx.strokeStyle = "#6fc7ff"; battleCtx.lineWidth = 2;
-        battleCtx.strokeRect(wall.x, wall.y, wall.w, wall.h);
+        const wallGrad = battleCtx.createLinearGradient(wall.x, wall.y, wall.x, wall.y + wall.h);
+        wallGrad.addColorStop(0, "#4c6d96");
+        wallGrad.addColorStop(0.35, "#2a4364");
+        wallGrad.addColorStop(1, "#192a42");
+        traceChamferRect(battleCtx, wall.x, wall.y, wall.w, wall.h, 5);
+        battleCtx.fillStyle = wallGrad;
+        battleCtx.fill();
+        battleCtx.strokeStyle = "#8ab0db";
+        battleCtx.lineWidth = 1.6;
+        battleCtx.stroke();
+
+        // Recessed inner armor seam
+        if (wall.w > 12 && wall.h > 12) {
+            traceChamferRect(battleCtx, wall.x + 4, wall.y + 4, wall.w - 8, wall.h - 8, 2);
+            battleCtx.strokeStyle = "rgba(184, 224, 240, 0.28)";
+            battleCtx.lineWidth = 1;
+            battleCtx.stroke();
+        }
         battleCtx.restore();
     });
-    // Bumpers
+    // Metallic Ring Bumpers
     geometry.bumpers.forEach(b => {
-        battleCtx.save(); battleCtx.shadowColor = "#facc15"; battleCtx.shadowBlur = 18;
-        const g = battleCtx.createRadialGradient(b.x - 5, b.y - 6, 2, b.x, b.y, b.r);
-        g.addColorStop(0, "#fff7c2"); g.addColorStop(.35, "#facc15"); g.addColorStop(1, "#a16207");
-        battleCtx.fillStyle = g; battleCtx.beginPath(); battleCtx.arc(b.x, b.y, b.r, 0, Math.PI * 2); battleCtx.fill();
-        battleCtx.strokeStyle = "#fff2a6"; battleCtx.lineWidth = 2; battleCtx.stroke(); battleCtx.restore();
+        battleCtx.save();
+        battleCtx.beginPath();
+        battleCtx.arc(b.x, b.y, b.r + 2, 0, Math.PI * 2);
+        battleCtx.fillStyle = "#263b57";
+        battleCtx.fill();
+        battleCtx.strokeStyle = "#8eb2db";
+        battleCtx.lineWidth = 1.5;
+        battleCtx.stroke();
+
+        const g = battleCtx.createRadialGradient(b.x - 4, b.y - 5, 2, b.x, b.y, b.r - 2);
+        g.addColorStop(0, "#fff8be");
+        g.addColorStop(0.45, "#e4dc6c");
+        g.addColorStop(1, "#9a8f28");
+        battleCtx.fillStyle = g;
+        battleCtx.beginPath();
+        battleCtx.arc(b.x, b.y, b.r - 2.5, 0, Math.PI * 2);
+        battleCtx.fill();
+        battleCtx.strokeStyle = "#f7f3b5";
+        battleCtx.lineWidth = 1.4;
+        battleCtx.stroke();
+        battleCtx.restore();
     });
-    // Spikes
+    // Faceted Crimson-Orange Spikes
     geometry.spikes.forEach(s => {
-        battleCtx.save(); battleCtx.translate(s.x, s.y); battleCtx.shadowColor = "#fb475e"; battleCtx.shadowBlur = 13;
-        battleCtx.fillStyle = "#ef4444"; battleCtx.strokeStyle = "#fecaca"; battleCtx.lineWidth = 1.5;
-        battleCtx.beginPath(); battleCtx.moveTo(0, -s.r); battleCtx.lineTo(s.r, s.r); battleCtx.lineTo(-s.r, s.r); battleCtx.closePath(); battleCtx.fill(); battleCtx.stroke();
+        battleCtx.save();
+        battleCtx.translate(s.x, s.y);
+        // Base hazard ring
+        battleCtx.beginPath();
+        battleCtx.arc(0, 2, s.r * 0.72, 0, Math.PI * 2);
+        battleCtx.fillStyle = "rgba(223, 77, 58, 0.16)";
+        battleCtx.fill();
+
+        // Left facet (bright)
+        battleCtx.beginPath();
+        battleCtx.moveTo(0, -s.r);
+        battleCtx.lineTo(0, s.r * 0.88);
+        battleCtx.lineTo(-s.r * 0.92, s.r * 0.88);
+        battleCtx.closePath();
+        battleCtx.fillStyle = "#ef6654";
+        battleCtx.fill();
+
+        // Right facet (shaded)
+        battleCtx.beginPath();
+        battleCtx.moveTo(0, -s.r);
+        battleCtx.lineTo(s.r * 0.92, s.r * 0.88);
+        battleCtx.lineTo(0, s.r * 0.88);
+        battleCtx.closePath();
+        battleCtx.fillStyle = "#b92f20";
+        battleCtx.fill();
+
+        battleCtx.beginPath();
+        battleCtx.moveTo(0, -s.r);
+        battleCtx.lineTo(s.r * 0.92, s.r * 0.88);
+        battleCtx.lineTo(-s.r * 0.92, s.r * 0.88);
+        battleCtx.closePath();
+        battleCtx.strokeStyle = "#ffc2b8";
+        battleCtx.lineWidth = 1.4;
+        battleCtx.stroke();
         battleCtx.restore();
     });
 }
@@ -1395,7 +1876,7 @@ function spawnAppleFor(ball) {
         y: point.y,
         owner: ball,
         ownerId: ball === playerBall ? "player" : "ai",
-        ownerColor: ball === playerBall ? "#38bdf8" : "#fb7185",
+        ownerColor: ball === playerBall ? "#6ccaff" : "#f79a3b",
         radius: 15,
         pulse: Math.random() * Math.PI * 2
     });
@@ -1767,7 +2248,7 @@ function collectPowerUp(ball, item) {
     if (ball.inventory[item.id] >= MAX_POWERUP_STACK) return false;
     ball.inventory[item.id] += 1;
     sfxEngine.play("powerup", { volume: 0.9 });
-    if (ball === playerBall) shopToast(`${POWERUPS[item.id].icon} ${POWERUPS[item.id].name} masuk inventori!`);
+    if (ball === playerBall) shopToast(`${POWERUPS[item.id].name} masuk inventori!`);
     return true;
 }
 
@@ -1828,7 +2309,7 @@ function activatePowerUp(ball, id) {
     }
     ball.effects[id] = definition.duration;
     sfxEngine.play(id === "shield" ? "shield" : "powerup");
-    if (ball === playerBall) shopToast(`${definition.icon} ${definition.name} AKTIF!`);
+    if (ball === playerBall) shopToast(`${definition.name} AKTIF!`);
     updatePowerupHUD();
     return true;
 }
@@ -1878,13 +2359,61 @@ window.addEventListener("keydown", event => {
 function drawPowerUpItems() {
     battle.arenaItems.forEach(item => {
         const def = POWERUPS[item.id];
-        const scale = 1 + Math.sin(item.pulse) * .09;
-        battleCtx.save(); battleCtx.translate(item.x, item.y); battleCtx.scale(scale, scale);
-        battleCtx.shadowColor = def.color; battleCtx.shadowBlur = 22;
-        battleCtx.fillStyle = "#101827"; battleCtx.beginPath(); battleCtx.arc(0, 0, item.radius + 3, 0, Math.PI * 2); battleCtx.fill();
-        battleCtx.strokeStyle = def.color; battleCtx.lineWidth = 3; battleCtx.stroke();
-        battleCtx.shadowBlur = 0; battleCtx.font = "bold 20px Arial"; battleCtx.textAlign = "center"; battleCtx.textBaseline = "middle";
-        battleCtx.fillStyle = "#fff"; battleCtx.fillText(def.icon, 0, 1); battleCtx.restore();
+        const scale = 1 + Math.sin(item.pulse) * 0.08;
+        const r = item.radius + 2;
+        battleCtx.save();
+        battleCtx.translate(item.x, item.y);
+        battleCtx.scale(scale, scale);
+
+        // Octagonal armored pickup casing
+        traceChamferRect(battleCtx, -r, -r, r * 2, r * 2, 7);
+        battleCtx.fillStyle = "#0e1c32";
+        battleCtx.fill();
+        battleCtx.strokeStyle = def.color;
+        battleCtx.lineWidth = 2.4;
+        battleCtx.stroke();
+
+        // Crisp geometric emblem (matches SVG Power-Up HUD)
+        battleCtx.fillStyle = def.color;
+        battleCtx.strokeStyle = def.color;
+        if (item.id === "shield") {
+            battleCtx.beginPath();
+            battleCtx.moveTo(0, -10);
+            battleCtx.lineTo(8.5, -6.5);
+            battleCtx.lineTo(7, 3);
+            battleCtx.lineTo(0, 10.5);
+            battleCtx.lineTo(-7, 3);
+            battleCtx.lineTo(-8.5, -6.5);
+            battleCtx.closePath();
+            battleCtx.fill();
+        } else if (item.id === "clash") {
+            battleCtx.beginPath();
+            battleCtx.moveTo(2, -11);
+            battleCtx.lineTo(-7.5, 1);
+            battleCtx.lineTo(-1, 1);
+            battleCtx.lineTo(-2.5, 11);
+            battleCtx.lineTo(7.5, -1);
+            battleCtx.lineTo(1, -1);
+            battleCtx.closePath();
+            battleCtx.fill();
+        } else {
+            battleCtx.lineWidth = 2;
+            battleCtx.beginPath();
+            battleCtx.moveTo(0, -10);
+            battleCtx.lineTo(9.5, 0);
+            battleCtx.lineTo(0, 10);
+            battleCtx.lineTo(-9.5, 0);
+            battleCtx.closePath();
+            battleCtx.stroke();
+            battleCtx.beginPath();
+            battleCtx.moveTo(0, -5);
+            battleCtx.lineTo(5, 0);
+            battleCtx.lineTo(0, 5);
+            battleCtx.lineTo(-5, 0);
+            battleCtx.closePath();
+            battleCtx.fill();
+        }
+        battleCtx.restore();
     });
 }
 
@@ -2064,6 +2593,70 @@ function handleBallCollision() {
 /* =========================================================
    12. BATTLE FLOW, RESULTS, AND STAGE 5 BEST-OF-3
 ========================================================= */
+function showBattleResultOverlay() {
+    const overlay = document.getElementById("battleResultOverlay");
+    if (!overlay) return;
+    const card = overlay.querySelector(".result-card");
+    const crest = document.getElementById("resultBadge");
+    const titleEl = document.getElementById("resultTitle");
+    const detailEl = document.getElementById("resultDetail");
+    const pName = document.getElementById("resultPlayerName");
+    const pHp = document.getElementById("resultPlayerHp");
+    const pBar = document.getElementById("resultPlayerBar");
+    const aName = document.getElementById("resultAiName");
+    const aHp = document.getElementById("resultAiHp");
+    const aBar = document.getElementById("resultAiBar");
+    const rewardBox = document.getElementById("resultRewardBox");
+    const rewardAmt = document.getElementById("resultRewardAmount");
+    const trophyNote = document.getElementById("resultTrophyNote");
+    const nextBtn = document.getElementById("resultNextStageBtn");
+
+    const isVictory = battle.resultText === "VICTORY!";
+    const isDefeat = battle.resultText === "DEFEAT!";
+    if (card) {
+        card.classList.remove("is-victory", "is-defeat", "is-draw");
+        card.classList.add(isVictory ? "is-victory" : isDefeat ? "is-defeat" : "is-draw");
+    }
+    if (crest) {
+        const iconId = isVictory ? "#ic-trophy" : isDefeat ? "#ic-warn" : "#ic-clash";
+        crest.innerHTML = `<svg class="ic"><use href="${iconId}"></use></svg>`;
+    }
+    if (titleEl) titleEl.textContent = battle.resultText || "MATCH ENDED";
+    if (detailEl) detailEl.textContent = battle.resultDetail || "";
+
+    const playerHpVal = Math.max(0, Math.ceil(playerBall.hp));
+    const aiHpVal = Math.max(0, Math.ceil(aiBall.hp));
+    if (pName) pName.textContent = playerBall.name;
+    if (pHp) pHp.textContent = `${playerHpVal} / ${playerBall.maxHp} HP`;
+    if (pBar) pBar.style.width = `${clamp((playerBall.hp / playerBall.maxHp) * 100, 0, 100)}%`;
+
+    if (aName) aName.textContent = aiBall.name;
+    if (aHp) aHp.textContent = `${aiHpVal} / ${aiBall.maxHp} HP`;
+    if (aBar) aBar.style.width = `${clamp((aiBall.hp / aiBall.maxHp) * 100, 0, 100)}%`;
+
+    if (rewardBox && rewardAmt) {
+        if (battle.reward > 0) {
+            rewardBox.classList.remove("hidden");
+            rewardAmt.textContent = `+${battle.reward} GOLD`;
+            if (trophyNote) trophyNote.classList.toggle("hidden", !(isVictory && battle.stage === 5));
+        } else {
+            rewardBox.classList.add("hidden");
+        }
+    }
+
+    if (nextBtn) {
+        const canAdvance = isVictory && battle.stage < 5;
+        nextBtn.classList.toggle("hidden", !canAdvance);
+    }
+
+    overlay.classList.remove("hidden");
+}
+
+function hideBattleResultOverlay() {
+    const overlay = document.getElementById("battleResultOverlay");
+    if (overlay) overlay.classList.add("hidden");
+}
+
 function finishBattle(result, detail, reward = 0) {
     if (battle.phase === "result") return;
     battle.phase = "result"; battle.resultText = result; battle.resultDetail = detail; battle.reward = reward;
@@ -2077,6 +2670,7 @@ function finishBattle(result, detail, reward = 0) {
     }
     battle.active = true;
     updatePowerupHUD();
+    showBattleResultOverlay();
 }
 
 function scheduleNextBossRound() {
@@ -2197,55 +2791,213 @@ function updateBattle(dt) {
 }
 
 /* =========================================================
-   13. CANVAS RENDERING
+   13. CANVAS RENDERING — ARMORED ORBITAL HUD & ARENA
 ========================================================= */
+const FONT_DISPLAY = '"Chakra Petch", "Segoe UI", sans-serif';
+const FONT_BODY = '"Exo 2", "Segoe UI", sans-serif';
+
 function drawBattleBackground() {
     const gradient = battleCtx.createLinearGradient(0, 0, 0, HEIGHT);
-    gradient.addColorStop(0, "#101e33"); gradient.addColorStop(1, "#080f1d");
-    battleCtx.fillStyle = gradient; battleCtx.fillRect(0, 0, WIDTH, HEIGHT);
-    battleCtx.strokeStyle = "rgba(65,139,195,.07)"; battleCtx.lineWidth = 1;
-    for (let x = 0; x <= WIDTH; x += 40) { battleCtx.beginPath(); battleCtx.moveTo(x, 0); battleCtx.lineTo(x, HEIGHT); battleCtx.stroke(); }
-    for (let y = 0; y <= HEIGHT; y += 40) { battleCtx.beginPath(); battleCtx.moveTo(0, y); battleCtx.lineTo(WIDTH, y); battleCtx.stroke(); }
+    gradient.addColorStop(0, "#0e1b30");
+    gradient.addColorStop(0.5, "#091322");
+    gradient.addColorStop(1, "#070e1a");
+    battleCtx.fillStyle = gradient;
+    battleCtx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    // Subtle left/right team ambient bounce
+    const leftLight = battleCtx.createRadialGradient(140, 290, 20, 140, 290, 320);
+    leftLight.addColorStop(0, "rgba(42, 157, 244, 0.08)");
+    leftLight.addColorStop(1, "rgba(42, 157, 244, 0)");
+    battleCtx.fillStyle = leftLight;
+    battleCtx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    const rightLight = battleCtx.createRadialGradient(820, 290, 20, 820, 290, 320);
+    rightLight.addColorStop(0, "rgba(234, 88, 38, 0.08)");
+    rightLight.addColorStop(1, "rgba(234, 88, 38, 0)");
+    battleCtx.fillStyle = rightLight;
+    battleCtx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    // Top HUD chassis bar backdrop
+    battleCtx.fillStyle = "rgba(8, 16, 30, 0.72)";
+    battleCtx.fillRect(0, 0, WIDTH, 130);
+    battleCtx.strokeStyle = "rgba(126, 158, 196, 0.2)";
+    battleCtx.lineWidth = 1;
+    battleCtx.beginPath();
+    battleCtx.moveTo(20, 130);
+    battleCtx.lineTo(WIDTH - 20, 130);
+    battleCtx.stroke();
 }
 
 function drawArena() {
-    const w = arena.right - arena.left; const h = arena.bottom - arena.top;
-    battleCtx.fillStyle = STAGES[battle.stage].background; battleCtx.fillRect(arena.left, arena.top, w, h);
-    battleCtx.save(); battleCtx.shadowColor = "#168bff"; battleCtx.shadowBlur = 17;
-    battleCtx.strokeStyle = "#287dbb"; battleCtx.lineWidth = 4; battleCtx.strokeRect(arena.left, arena.top, w, h); battleCtx.restore();
-    battleCtx.strokeStyle = "rgba(100,180,255,.16)"; battleCtx.lineWidth = 1; battleCtx.strokeRect(arena.left + 9, arena.top + 9, w - 18, h - 18);
-    battleCtx.setLineDash([7, 12]); battleCtx.strokeStyle = "rgba(100,180,255,.12)";
-    battleCtx.beginPath(); battleCtx.moveTo(WIDTH / 2, arena.top + 12); battleCtx.lineTo(WIDTH / 2, arena.bottom - 12); battleCtx.stroke(); battleCtx.setLineDash([]);
+    const w = arena.right - arena.left;
+    const h = arena.bottom - arena.top;
+    const cx = arena.left + w / 2;
+    const cy = arena.top + h / 2;
+
+    // Recessed arena floor with subtle radial stadium vignette
+    const floorGrad = battleCtx.createRadialGradient(cx, cy, 40, cx, cy, w * 0.62);
+    floorGrad.addColorStop(0, "#152742");
+    floorGrad.addColorStop(1, STAGES[battle.stage].background || "#0d192b");
+    battleCtx.fillStyle = floorGrad;
+    battleCtx.fillRect(arena.left, arena.top, w, h);
+
+    // Tactical arena floor markings
+    battleCtx.save();
+    battleCtx.strokeStyle = "rgba(135, 169, 209, 0.12)";
+    battleCtx.lineWidth = 1.25;
+    battleCtx.setLineDash([8, 10]);
+    battleCtx.beginPath();
+    battleCtx.moveTo(cx, arena.top + 12);
+    battleCtx.lineTo(cx, arena.bottom - 12);
+    battleCtx.stroke();
+    battleCtx.setLineDash([]);
+
+    // Center clash circle + inner diamond
+    battleCtx.strokeStyle = battle.suddenDeath ? "rgba(234, 88, 38, 0.25)" : "rgba(108, 202, 255, 0.14)";
+    battleCtx.lineWidth = 1.5;
+    battleCtx.beginPath();
+    battleCtx.arc(cx, cy, 56, 0, Math.PI * 2);
+    battleCtx.stroke();
+
+    battleCtx.strokeStyle = "rgba(135, 169, 209, 0.1)";
+    battleCtx.beginPath();
+    battleCtx.moveTo(cx, cy - 22);
+    battleCtx.lineTo(cx + 22, cy);
+    battleCtx.lineTo(cx, cy + 22);
+    battleCtx.lineTo(cx - 22, cy);
+    battleCtx.closePath();
+    battleCtx.stroke();
+
+    // Inner recessed floor hairline
+    battleCtx.strokeStyle = "rgba(135, 169, 209, 0.16)";
+    battleCtx.lineWidth = 1;
+    battleCtx.strokeRect(arena.left + 8, arena.top + 8, w - 16, h - 16);
+
+    // Armored steel outer arena bezel
+    const rimGrad = battleCtx.createLinearGradient(0, arena.top, 0, arena.bottom);
+    if (battle.suddenDeath) {
+        rimGrad.addColorStop(0, "#ff9e7d");
+        rimGrad.addColorStop(0.5, "#df4d3a");
+        rimGrad.addColorStop(1, "#ff9e7d");
+    } else {
+        rimGrad.addColorStop(0, "#8eb2db");
+        rimGrad.addColorStop(0.5, "#42648c");
+        rimGrad.addColorStop(1, "#6d92bc");
+    }
+    battleCtx.strokeStyle = rimGrad;
+    battleCtx.lineWidth = 4;
+    battleCtx.strokeRect(arena.left - 1, arena.top - 1, w + 2, h + 2);
+
+    // Corner metallic clamp accents
+    const clampLen = 18;
+    battleCtx.strokeStyle = battle.suddenDeath ? "#ffc7b3" : "#b8e0f0";
+    battleCtx.lineWidth = 2.5;
+    const corners = [
+        [arena.left - 2, arena.top - 2, 1, 1],
+        [arena.right + 2, arena.top - 2, -1, 1],
+        [arena.left - 2, arena.bottom + 2, 1, -1],
+        [arena.right + 2, arena.bottom + 2, -1, -1]
+    ];
+    corners.forEach(([x, y, sx, sy]) => {
+        battleCtx.beginPath();
+        battleCtx.moveTo(x + sx * clampLen, y);
+        battleCtx.lineTo(x, y);
+        battleCtx.lineTo(x, y + sy * clampLen);
+        battleCtx.stroke();
+    });
+    battleCtx.restore();
 }
 
-function drawHealthBar(x, y, ball) {
-    const width = 230; const height = 13; const ratio = clamp(ball.hp / ball.maxHp, 0, 1);
-    battleCtx.textAlign = "left"; battleCtx.fillStyle = "#fff"; battleCtx.font = "bold 13px Arial"; battleCtx.fillText(ball.name, x, y - 9);
-    battleCtx.fillStyle = "#26364c"; battleCtx.fillRect(x, y, width, height);
-    battleCtx.fillStyle = ball.color; battleCtx.fillRect(x, y, width * ratio, height);
-    battleCtx.strokeStyle = "rgba(255,255,255,.3)"; battleCtx.strokeRect(x, y, width, height);
-    battleCtx.fillStyle = "#b7c9dd"; battleCtx.font = "11px Arial"; battleCtx.fillText(`${Math.ceil(ball.hp)} / ${ball.maxHp} HP`, x, y + 29);
+function drawHealthBar(x, y, ball, alignRight = false) {
+    const width = 264;
+    const height = 16;
+    const ratio = clamp(ball.hp / ball.maxHp, 0, 1);
+    const shield = ball.skillState?.skillShield || 0;
+    const shieldRatio = clamp(shield / ball.maxHp, 0, 1);
+
+    battleCtx.save();
+    // Fighter Name + HP Numeric Readout on one clean row
+    battleCtx.font = `700 12px ${FONT_DISPLAY}`;
+    battleCtx.fillStyle = "#f2f7ff";
+    battleCtx.textAlign = alignRight ? "right" : "left";
+    battleCtx.fillText(ball.name, alignRight ? x + width : x, y - 8);
+
+    battleCtx.font = `700 12px ${FONT_DISPLAY}`;
+    battleCtx.fillStyle = alignRight ? "#f79a3b" : "#6ccaff";
+    battleCtx.textAlign = alignRight ? "left" : "right";
+    battleCtx.fillText(`${Math.ceil(ball.hp)} / ${ball.maxHp}`, alignRight ? x : x + width, y - 8);
+
+    // Armored beveled track
+    traceChamferRect(battleCtx, x, y, width, height, 5);
+    battleCtx.fillStyle = "#0b1628";
+    battleCtx.fill();
+
+    // Clipped HP Fill (directional symmetry: Player fills L->R, AI fills R->L)
+    battleCtx.save();
+    traceChamferRect(battleCtx, x + 1, y + 1, width - 2, height - 2, 4);
+    battleCtx.clip();
+
+    const fillW = (width - 2) * ratio;
+    const fillX = alignRight ? x + width - 1 - fillW : x + 1;
+    const barGrad = battleCtx.createLinearGradient(0, y, 0, y + height);
+    if (alignRight) {
+        barGrad.addColorStop(0, "#ff9957");
+        barGrad.addColorStop(0.5, "#ea5826");
+        barGrad.addColorStop(1, "#a63116");
+    } else {
+        barGrad.addColorStop(0, "#7cd2ff");
+        barGrad.addColorStop(0.5, "#2a9df4");
+        barGrad.addColorStop(1, "#145c9e");
+    }
+    battleCtx.fillStyle = barGrad;
+    battleCtx.fillRect(fillX, y + 1, fillW, height - 2);
+
+    // Bastion Shield overlay bar
+    if (shield > 0) {
+        const shW = Math.min(width - 2, (width - 2) * shieldRatio);
+        const shX = alignRight ? x + 1 : x + width - 1 - shW;
+        battleCtx.fillStyle = "rgba(184, 224, 240, 0.82)";
+        battleCtx.fillRect(shX, y + 1, shW, 4);
+    }
+
+    // Subtle 25% tactical ticks
+    battleCtx.strokeStyle = "rgba(7, 14, 26, 0.42)";
+    battleCtx.lineWidth = 1;
+    for (let i = 1; i < 4; i++) {
+        const tx = x + (width / 4) * i;
+        battleCtx.beginPath();
+        battleCtx.moveTo(tx, y + 1);
+        battleCtx.lineTo(tx, y + height - 1);
+        battleCtx.stroke();
+    }
+    battleCtx.restore();
+
+    // Outer steel bevel rim
+    traceChamferRect(battleCtx, x, y, width, height, 5);
+    battleCtx.strokeStyle = "#7a9ec7";
+    battleCtx.lineWidth = 1.5;
+    battleCtx.stroke();
+    battleCtx.restore();
 }
 
 function drawBallOwnerBadge(ball) {
     const isPlayer = ball === playerBall;
     const label = isPlayer ? "PLAYER" : (ball.isBoss ? "BOSS AI" : "AI");
-    const accentColor = isPlayer ? "#38bdf8" : "#fb7185";
-    const bgColor = isPlayer ? "rgba(8, 34, 62, 0.9)" : "rgba(62, 12, 28, 0.9)";
+    const accentColor = isPlayer ? "#6ccaff" : "#f79a3b";
+    const bgColor = isPlayer ? "rgba(10, 31, 56, 0.92)" : "rgba(56, 20, 14, 0.92)";
 
     const placeAbove = ball.y + ball.radius + 26 > arena.bottom;
-    const badgeW = label.length * 6.8 + 14;
-    const badgeH = 15;
+    const badgeW = label.length * 7.2 + 16;
+    const badgeH = 16;
     const badgeCenterY = placeAbove ? ball.y - ball.radius - 19 : ball.y + ball.radius + 17;
     const x = clamp(ball.x - badgeW / 2, arena.left + 4, arena.right - badgeW - 4);
     const y = badgeCenterY - badgeH / 2;
 
     battleCtx.save();
-    battleCtx.font = "bold 9px Arial";
+    battleCtx.font = `700 9.5px ${FONT_DISPLAY}`;
     battleCtx.textAlign = "center";
     battleCtx.textBaseline = "middle";
 
-    // Pointer triangle towards the ball.
     const tipY = placeAbove ? y + badgeH + 5 : y - 5;
     const baseY = placeAbove ? y + badgeH : y;
     const pointerX = clamp(ball.x, x + 6, x + badgeW - 6);
@@ -2257,16 +3009,14 @@ function drawBallOwnerBadge(ball) {
     battleCtx.closePath();
     battleCtx.fill();
 
-    // Pill container.
+    traceChamferRect(battleCtx, x, y, badgeW, badgeH, 4);
     battleCtx.fillStyle = bgColor;
-    battleCtx.strokeStyle = accentColor;
-    battleCtx.lineWidth = 1.5;
-    battleCtx.beginPath();
-    battleCtx.roundRect(x, y, badgeW, badgeH, 6);
     battleCtx.fill();
+    battleCtx.strokeStyle = accentColor;
+    battleCtx.lineWidth = 1.3;
     battleCtx.stroke();
 
-    battleCtx.fillStyle = "#f8fafc";
+    battleCtx.fillStyle = "#f2f7ff";
     battleCtx.fillText(label, x + badgeW / 2, y + badgeH / 2 + 0.5);
     battleCtx.restore();
 }
@@ -2276,7 +3026,7 @@ function drawBall(ball) {
     battleCtx.globalAlpha = ball.effects.phase > 0 ? 0.36 : 1;
 
     const isPlayer = ball === playerBall;
-    const teamColor = isPlayer ? "#38bdf8" : "#fb7185";
+    const teamColor = isPlayer ? "#6ccaff" : "#f79a3b";
     const skinSpec = BALL_SKIN_SPECS[ball.ballId];
     const skinImg = BALL_SKIN_IMAGES[ball.ballId];
 
@@ -2341,7 +3091,7 @@ function drawBallEffect(ball) {
             battleCtx.beginPath(); battleCtx.arc(ball.x, ball.y, ball.radius + 5, 0, Math.PI * 2); battleCtx.stroke();
         }
         battleCtx.shadowBlur = 0;
-        battleCtx.fillStyle = "#e2e8f0"; battleCtx.font = "bold 10px Arial"; battleCtx.textAlign = "center";
+        battleCtx.fillStyle = "#e2e8f0"; battleCtx.font = `700 10px ${FONT_DISPLAY}`; battleCtx.textAlign = "center";
         battleCtx.fillText(`SHIELD ${Math.ceil(state.skillShield)}`, ball.x, ball.y - ball.radius - 12);
         battleCtx.restore();
     }
@@ -2496,59 +3246,134 @@ function drawBallEffect(ball) {
 
 function drawAimArrow() {
     if (battle.phase !== "aim") return;
-    const endX = playerBall.x + Math.cos(battle.aimAngle) * 170;
-    const endY = playerBall.y + Math.sin(battle.aimAngle) * 170;
-    battleCtx.save(); battleCtx.beginPath(); battleCtx.moveTo(playerBall.x, playerBall.y); battleCtx.lineTo(endX, endY);
-    battleCtx.strokeStyle = "#fff"; battleCtx.lineWidth = 2; battleCtx.setLineDash([7, 7]); battleCtx.stroke(); battleCtx.setLineDash([]);
-    const a = Math.PI / 6;
-    for (const dir of [-1, 1]) { battleCtx.beginPath(); battleCtx.moveTo(endX, endY); battleCtx.lineTo(endX - 13 * Math.cos(battle.aimAngle - dir * a), endY - 13 * Math.sin(battle.aimAngle - dir * a)); battleCtx.strokeStyle = "#fff"; battleCtx.lineWidth = 3; battleCtx.stroke(); }
+    const length = 165;
+    const endX = playerBall.x + Math.cos(battle.aimAngle) * length;
+    const endY = playerBall.y + Math.sin(battle.aimAngle) * length;
+
+    battleCtx.save();
+    // Aim reticle arc around player orb
+    battleCtx.strokeStyle = "rgba(108, 202, 255, 0.55)";
+    battleCtx.lineWidth = 2;
+    battleCtx.beginPath();
+    battleCtx.arc(playerBall.x, playerBall.y, playerBall.radius + 11, battle.aimAngle - 0.55, battle.aimAngle + 0.55);
+    battleCtx.stroke();
+
+    // Crisp segmented trajectory beam
+    const grad = battleCtx.createLinearGradient(playerBall.x, playerBall.y, endX, endY);
+    grad.addColorStop(0, "rgba(108, 202, 255, 0.95)");
+    grad.addColorStop(1, "rgba(255, 255, 255, 0.95)");
+    battleCtx.strokeStyle = grad;
+    battleCtx.lineWidth = 2.5;
+    battleCtx.setLineDash([9, 7]);
+    battleCtx.beginPath();
+    battleCtx.moveTo(playerBall.x + Math.cos(battle.aimAngle) * (playerBall.radius + 10), playerBall.y + Math.sin(battle.aimAngle) * (playerBall.radius + 10));
+    battleCtx.lineTo(endX, endY);
+    battleCtx.stroke();
+    battleCtx.setLineDash([]);
+
+    // Solid angular chevron arrowhead
+    const a = Math.PI / 5.5;
+    battleCtx.fillStyle = "#ffffff";
+    battleCtx.beginPath();
+    battleCtx.moveTo(endX + Math.cos(battle.aimAngle) * 5, endY + Math.sin(battle.aimAngle) * 5);
+    battleCtx.lineTo(endX - 13 * Math.cos(battle.aimAngle - a), endY - 13 * Math.sin(battle.aimAngle - a));
+    battleCtx.lineTo(endX - 8 * Math.cos(battle.aimAngle), endY - 8 * Math.sin(battle.aimAngle));
+    battleCtx.lineTo(endX - 13 * Math.cos(battle.aimAngle + a), endY - 13 * Math.sin(battle.aimAngle + a));
+    battleCtx.closePath();
+    battleCtx.fill();
     battleCtx.restore();
 }
 
 function drawBattleHUD() {
-    battleCtx.textAlign = "center"; battleCtx.fillStyle = "#fff"; battleCtx.font = "bold 16px Arial";
-    battleCtx.fillText(STAGES[battle.stage].title, WIDTH / 2, 28);
-    battleCtx.fillStyle = "#52b7ff"; battleCtx.font = "10px Arial";
-    battleCtx.fillText(`STAGE ${String(battle.stage).padStart(2, "0")}${battle.stage === 5 ? ` · ROUND ${battle.round}/3 (${battle.playerRoundWins}-${battle.aiRoundWins})` : ""}`, WIDTH / 2, 43);
-    drawHealthBar(70, 70, playerBall); drawHealthBar(660, 70, aiBall);
-    const timer = battle.phase === "aim" ? Math.ceil(battle.aimTimer) : battle.phase === "battle" ? Math.max(0, Math.ceil(battle.maxTime - battle.elapsed)) : "END";
-    battleCtx.fillStyle = battle.suddenDeath ? "#ff536d" : "#fff"; battleCtx.font = "bold 24px Arial"; battleCtx.fillText(timer, WIDTH / 2, 90);
-    battleCtx.fillStyle = "#8baac9"; battleCtx.font = "9px Arial";
-    battleCtx.fillText(battle.phase === "aim" ? "AIM TIMER" : battle.phase === "battle" ? (battle.suddenDeath ? "SUDDEN DEATH" : "BATTLE TIMER") : "MATCH ENDED", WIDTH / 2, 105);
+    battleCtx.save();
+    // Stage title header
+    battleCtx.textAlign = "center";
+    battleCtx.fillStyle = "#f2f7ff";
+    battleCtx.font = `700 15px ${FONT_DISPLAY}`;
+    battleCtx.fillText(STAGES[battle.stage].title, WIDTH / 2, 24);
 
+    battleCtx.fillStyle = "#6ccaff";
+    battleCtx.font = `700 10.5px ${FONT_DISPLAY}`;
+    const stageSub = `STAGE ${String(battle.stage).padStart(2, "0")}${battle.stage === 5 ? ` · ROUND ${battle.round}/3 (${battle.playerRoundWins}-${battle.aiRoundWins})` : ""}`;
+    battleCtx.fillText(stageSub, WIDTH / 2, 40);
+
+    // Symmetrical Armored HP Bars
+    drawHealthBar(65, 76, playerBall, false);
+    drawHealthBar(631, 76, aiBall, true);
+
+    // Center Chamfered Timer Plate
+    const timerVal = battle.phase === "aim"
+        ? Math.ceil(battle.aimTimer)
+        : battle.phase === "battle"
+            ? Math.max(0, Math.ceil(battle.maxTime - battle.elapsed))
+            : "END";
+    const timerW = 122;
+    const timerH = 54;
+    const timerX = WIDTH / 2 - timerW / 2;
+    const timerY = 56;
+
+    traceChamferRect(battleCtx, timerX, timerY, timerW, timerH, 10);
+    const plateGrad = battleCtx.createLinearGradient(0, timerY, 0, timerY + timerH);
+    plateGrad.addColorStop(0, battle.suddenDeath ? "#3b1716" : "#182d4a");
+    plateGrad.addColorStop(1, battle.suddenDeath ? "#1f0c0d" : "#0c182c");
+    battleCtx.fillStyle = plateGrad;
+    battleCtx.fill();
+    battleCtx.strokeStyle = battle.suddenDeath ? "#ef6654" : "#7ca2cc";
+    battleCtx.lineWidth = 2;
+    battleCtx.stroke();
+
+    battleCtx.textAlign = "center";
+    battleCtx.fillStyle = battle.suddenDeath ? "#ff8473" : "#ffffff";
+    battleCtx.font = `700 24px ${FONT_DISPLAY}`;
+    battleCtx.fillText(timerVal, WIDTH / 2, timerY + 30);
+
+    battleCtx.fillStyle = battle.suddenDeath ? "#ffb5a8" : "#9db8d6";
+    battleCtx.font = `700 9.5px ${FONT_DISPLAY}`;
+    const timerLabel = battle.phase === "aim" ? "AIM TIMER" : battle.phase === "battle" ? (battle.suddenDeath ? "SUDDEN DEATH" : "BATTLE TIME") : "MATCH END";
+    battleCtx.fillText(timerLabel, WIDTH / 2, timerY + 45);
+
+    // Active Skill Readouts tucked cleanly beneath HP Bars
     const playerConfig = getBallConfig(playerBall.ballId);
     const aiConfig = getBallConfig(aiBall.ballId);
-    battleCtx.textAlign = "left"; battleCtx.font = "9px Arial"; battleCtx.fillStyle = "#83cfff";
-    battleCtx.fillText(`SKILL: ${playerConfig.skill}`, 70, 119);
-    battleCtx.textAlign = "right"; battleCtx.fillStyle = "#ff9aaa";
-    battleCtx.fillText(`SKILL: ${aiConfig.skill}`, 890, 119);
+    battleCtx.textAlign = "left";
+    battleCtx.font = `600 10.5px ${FONT_BODY}`;
+    battleCtx.fillStyle = "#9bc8ee";
+    battleCtx.fillText(`SKILL: ${playerConfig.skill}`, 65, 110);
+
+    battleCtx.textAlign = "right";
+    battleCtx.fillStyle = "#f2a993";
+    battleCtx.fillText(`SKILL: ${aiConfig.skill}`, 895, 110);
+    battleCtx.restore();
 }
 
 function drawPhaseInformation() {
-    battleCtx.textAlign = "center";
+    // Anchored in the bottom-right rail (x = 535..895, y = 492..536) so it NEVER collides with #powerupHud on the left.
+    battleCtx.save();
+    battleCtx.textAlign = "right";
     if (battle.phase === "aim") {
-        battleCtx.fillStyle = "#54bbff"; battleCtx.font = "bold 15px Arial"; battleCtx.fillText("ADJUST YOUR AIM", WIDTH / 2, 520);
-        battleCtx.fillStyle = "#c0d0e3"; battleCtx.font = "10px Arial"; battleCtx.fillText("GERAKKAN MOUSE UNTUK MEMBIDIK · LEPAS KLIK UNTUK MELUNCURKAN", WIDTH / 2, 535);
+        battleCtx.fillStyle = "#6ccaff";
+        battleCtx.font = `700 13px ${FONT_DISPLAY}`;
+        battleCtx.fillText("BIDIK & LUNCURKAN ORB", arena.right, 511);
+        battleCtx.fillStyle = "#aec6df";
+        battleCtx.font = `500 10.5px ${FONT_BODY}`;
+        battleCtx.fillText("Tahan mouse / sentuh untuk membidik, lepas untuk menembak", arena.right, 527);
     } else if (battle.phase === "battle") {
-        battleCtx.fillStyle = battle.suddenDeath ? "#ff536d" : "#54bbff"; battleCtx.font = "bold 13px Arial";
-        battleCtx.fillText(battle.suddenDeath ? "SUDDEN DEATH - SPEED INCREASED!" : "BATTLE IN PROGRESS", WIDTH / 2, 525);
+        battleCtx.fillStyle = battle.suddenDeath ? "#ff7b6b" : "#8ecaff";
+        battleCtx.font = `700 12.5px ${FONT_DISPLAY}`;
+        battleCtx.fillText(
+            battle.suddenDeath ? "SUDDEN DEATH · KECEPATAN MENINGKAT!" : "PERTARUNGAN BERLANGSUNG",
+            arena.right,
+            516
+        );
     }
+    battleCtx.restore();
 }
 
 function drawBattleResult() {
     if (battle.phase !== "result") return;
-    battleCtx.fillStyle = "rgba(3,8,18,.84)"; battleCtx.fillRect(0, 0, WIDTH, HEIGHT);
-    battleCtx.fillStyle = "#11243b"; battleCtx.fillRect(240, 145, 480, 265);
-    battleCtx.strokeStyle = "#359eff"; battleCtx.lineWidth = 2; battleCtx.strokeRect(240, 145, 480, 265);
-    battleCtx.textAlign = "center"; battleCtx.font = "bold 38px Arial";
-    battleCtx.fillStyle = battle.resultText === "VICTORY!" ? "#38dfa9" : battle.resultText === "DEFEAT!" ? "#ff5571" : "#e7c76b";
-    battleCtx.fillText(battle.resultText, WIDTH / 2, 210);
-    battleCtx.fillStyle = "#d0ddec"; battleCtx.font = "13px Arial"; battleCtx.fillText(battle.resultDetail, WIDTH / 2, 255, 430);
-    battleCtx.fillStyle = playerBall.color; battleCtx.font = "bold 14px Arial"; battleCtx.fillText(`PLAYER HP: ${Math.ceil(playerBall.hp)}`, WIDTH / 2, 300);
-    battleCtx.fillStyle = aiBall.color; battleCtx.fillText(`AI HP: ${Math.ceil(aiBall.hp)}`, WIDTH / 2, 325);
-    battleCtx.fillStyle = "#facc15"; battleCtx.font = "bold 14px Arial";
-    if (battle.reward > 0) battleCtx.fillText(`REWARD +${battle.reward} GOLD`, WIDTH / 2, 355);
-    battleCtx.fillStyle = "#a0b8d1"; battleCtx.font = "11px Arial"; battleCtx.fillText("KLIK ULANGI UNTUK BERMAIN LAGI ATAU KELUAR KE STORY MODE", WIDTH / 2, 385);
+    // Soft backdrop dim; crisp interactive Victory/Defeat card is rendered via #battleResultOverlay
+    battleCtx.fillStyle = "rgba(4, 9, 18, 0.45)";
+    battleCtx.fillRect(0, 0, WIDTH, HEIGHT);
 }
 
 function drawBattle() {
@@ -2559,16 +3384,50 @@ function drawBattle() {
 /* =========================================================
    14. BATTLE BUTTONS AND GAME LOOP
 ========================================================= */
-document.getElementById("restartBattleBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); startStage(battle.stage); });
-document.getElementById("leaveBattleBtn").addEventListener("click", () => {
+function leaveBattleTo(screenId) {
     sfxEngine.play("buttonClick");
     battle.active = false;
     battle.phase = "inactive";
     if (battle.transitionTimer) clearTimeout(battle.transitionTimer);
     pointerIsDown = false;
+    hideBattleResultOverlay();
     updateStageCards();
-    showScreen("storyMenu");
-});
+    updateMainMenuShowcase();
+    if (screenId === "shopMenu") {
+        inspectedBallId = saveData.equipped;
+        renderShop();
+    }
+    showScreen(screenId);
+}
+
+document.getElementById("restartBattleBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); startStage(battle.stage); });
+document.getElementById("leaveBattleBtn").addEventListener("click", () => leaveBattleTo("storyMenu"));
+
+const resultNextStageBtn = document.getElementById("resultNextStageBtn");
+const resultRematchBtn = document.getElementById("resultRematchBtn");
+const resultShopBtn = document.getElementById("resultShopBtn");
+const resultStoryBtn = document.getElementById("resultStoryBtn");
+
+if (resultNextStageBtn) {
+    resultNextStageBtn.addEventListener("click", () => {
+        sfxEngine.play("buttonConfirm");
+        const nextStage = Math.min(5, battle.stage + 1);
+        updateStageSelection(nextStage);
+        startStage(nextStage);
+    });
+}
+if (resultRematchBtn) {
+    resultRematchBtn.addEventListener("click", () => {
+        sfxEngine.play("buttonClick");
+        startStage(battle.stage);
+    });
+}
+if (resultShopBtn) {
+    resultShopBtn.addEventListener("click", () => leaveBattleTo("shopMenu"));
+}
+if (resultStoryBtn) {
+    resultStoryBtn.addEventListener("click", () => leaveBattleTo("storyMenu"));
+}
 
 let lastFrameTime = 0;
 function gameLoop(timestamp) {
@@ -2592,6 +3451,8 @@ function initializeGame() {
     });
     updateStageCards();
     updateStageSelection(1);
+    updateStoryLoadoutChip();
+    updateMainMenuShowcase();
     renderShop();
     updateGoldDisplays();
     updatePowerupHUD();
