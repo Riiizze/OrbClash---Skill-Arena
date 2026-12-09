@@ -109,6 +109,16 @@ function randomBetween(min, max) {
     return min + Math.random() * (max - min);
 }
 
+function safeGetStorage(key) {
+    try { return localStorage.getItem(key); }
+    catch (_) { return null; }
+}
+
+function safeSetStorage(key, value) {
+    try { localStorage.setItem(key, String(value)); }
+    catch (_) {}
+}
+
 
 /* =========================================================
    1A. ORBCLASH MUSIC ENGINE (MP3 BGM + WEB AUDIO FALLBACK)
@@ -154,7 +164,7 @@ function createMusicEngine() {
     const arenaPattern = [0, 2, 3, 2, 1, 2, 3, 2];
 
     function getInitialMusicVolume() {
-        const raw = localStorage.getItem("orbclashMusic");
+        const raw = safeGetStorage("orbclashMusic");
         const value = raw === null ? 70 : Number(raw);
         return Number.isFinite(value) ? clamp(value, 0, 100) : 70;
     }
@@ -453,7 +463,7 @@ function createSfxEngine() {
     const fallbackPools = {};
 
     function getInitialSfxVolume() {
-        const raw = localStorage.getItem("orbclashSFX");
+        const raw = safeGetStorage("orbclashSFX");
         const value = raw === null ? 80 : Number(raw);
         return Number.isFinite(value) ? clamp(value, 0, 100) : 80;
     }
@@ -1309,7 +1319,7 @@ playStageBtn.addEventListener("click", () => { sfxEngine.play("buttonConfirm"); 
    5. SETTINGS
 ========================================================= */
 function getSavedVolume(key, fallback) {
-    const raw = localStorage.getItem(key);
+    const raw = safeGetStorage(key);
     if (raw === null) return fallback;
     const value = Number(raw);
     return Number.isFinite(value) ? clamp(value, 0, 100) : fallback;
@@ -1351,7 +1361,7 @@ function applyMusicVolume(rawVal, previewFull = false) {
     });
     [musicValue, pauseMusicValue].forEach(el => { if (el) el.textContent = `${val}%`; });
     [musicMuteBtn, pauseMusicMuteBtn].forEach(btn => syncMuteButton(btn, val));
-    localStorage.setItem("orbclashMusic", val);
+    safeSetStorage("orbclashMusic", val);
     if (previewFull) musicEngine.setDucked(false);
     musicEngine.setVolume(val);
 }
@@ -1366,7 +1376,7 @@ function applySfxVolume(rawVal) {
     });
     [sfxValue, pauseSfxValue].forEach(el => { if (el) el.textContent = `${val}%`; });
     [sfxMuteBtn, pauseSfxMuteBtn].forEach(btn => syncMuteButton(btn, val));
-    localStorage.setItem("orbclashSFX", val);
+    safeSetStorage("orbclashSFX", val);
     sfxEngine.setVolume(val);
 }
 

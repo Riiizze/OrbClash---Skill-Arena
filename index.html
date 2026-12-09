@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#070d18">
+    <title>OrbClash: Skill Arena</title>
+    <link rel="icon" type="image/webp" href="./OrbClash-Skill-Arena/assets/ui/orbclash-logo.webp">
+    <meta http-equiv="refresh" content="0; url=./OrbClash-Skill-Arena/">
+    <script>
+        (function () {
+            var target = window.location.protocol === "file:"
+                ? "./OrbClash-Skill-Arena/index.html"
+                : "./OrbClash-Skill-Arena/";
+            window.location.replace(target + window.location.search + window.location.hash);
+        })();
+    </script>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: grid;
+            place-items: center;
+            background: radial-gradient(circle at 50% 35%, #112340 0%, #070d18 70%);
+            color: #f2f7ff;
+            font-family: "Segoe UI", system-ui, sans-serif;
+            text-align: center;
+            padding: 24px;
+        }
+        .card {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 16px;
+        }
+        .play-link {
+            display: inline-block;
+            padding: 12px 28px;
+            background: linear-gradient(180deg, #54bf6e 0%, #29703c 100%);
+            border: 2px solid #8eb2db;
+            color: #f4fff7;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-decoration: none;
+            text-transform: uppercase;
+        }
+        .hint {
+            margin: 0;
+            font-size: 14px;
+            color: #aec6df;
+        }
+    </style>
+</head>
+<body>
+    <main class="card">
+        <p class="hint">Membuka OrbClash: Skill Arena...</p>
+        <a class="play-link" href="./OrbClash-Skill-Arena/">Mainkan OrbClash</a>
+    </main>
+</body>
+</html>
