@@ -1444,6 +1444,35 @@ function createBallSkillState() {
     };
 }
 
+function createBallHitFeedback(maxHp = 100) {
+    return {
+        displayHp: maxHp,
+        hpHoldTimer: 0,
+        hpBarFlash: 0,
+        hpBarShake: 0,
+        hitFlash: 0,
+        shieldFlash: 0,
+        squash: 0,
+        squashAngle: 0
+    };
+}
+
+function createBattleVfxState() {
+    return {
+        hitStop: 0,
+        shakeTime: 0,
+        shakeDuration: 0.2,
+        shakeMag: 0,
+        shakeBiasX: 0,
+        shakeBiasY: 0,
+        arenaFlash: 0,
+        arenaFlashColor: "#ffffff",
+        impacts: [],
+        particles: [],
+        floatingTexts: []
+    };
+}
+
 function makeBall(name, x, y, speed, color) {
     return {
         name, x, y, radius: BALL_RADIUS, vx: 0, vy: 0, speed, color,
@@ -1452,7 +1481,9 @@ function makeBall(name, x, y, speed, color) {
         hasClashSpeed: false, isBoss: false,
         // Save velocity so temporary stun/freeze/web traps can resume movement.
         controlLockVelocity: null,
-        skillState: createBallSkillState()
+        skillState: createBallSkillState(),
+        hitFeedback: createBallHitFeedback(100),
+        lastDamageOutcome: { hpDamage: 0, shieldAbsorbed: 0, immuneBlocked: false }
     };
 }
 const playerBall = makeBall("PLAYER", 260, 310, 300, "#22A9FF");
@@ -1464,6 +1495,7 @@ const battle = {
     stage: 1, round: 1, playerRoundWins: 0, aiRoundWins: 0, rewardGiven: false,
     lastPowerMessage: "", itemSpawnTimer: 4, arenaItems: [], stageObstacles: [],
     skillObjects: { apples: [], webs: [], lasers: [], fireballs: [] },
+    vfx: createBattleVfxState(),
     roundResolved: false
 };
 let pointerIsDown = false;
@@ -1477,6 +1509,8 @@ function applyBallConfig(ball, id, isBoss = false) {
     ball.hp = ball.maxHp;
     ball.speed = ball === playerBall ? 300 : 250;
     ball.isBoss = isBoss;
+    ball.hitFeedback = createBallHitFeedback(ball.maxHp);
+    ball.lastDamageOutcome = { hpDamage: 0, shieldAbsorbed: 0, immuneBlocked: false };
 }
 
 function getStageAI(stage, round = 1) {
@@ -1520,6 +1554,7 @@ function startBattleRound() {
     battle.resultText = ""; battle.resultDetail = ""; battle.reward = 0;
     battle.roundResolved = false; battle.arenaItems = []; battle.itemSpawnTimer = 3.5;
     battle.skillObjects = { apples: [], webs: [], lasers: [], fireballs: [] };
+    battle.vfx = createBattleVfxState();
     battle.stageObstacles = []; pointerIsDown = false;
     updatePowerupHUD();
 }
@@ -1532,6 +1567,8 @@ function resetBallPowerups(ball) {
     ball.hazardCooldown = 0;
     ball.bumperCooldown = 0;
     ball.skillState = createBallSkillState();
+    ball.hitFeedback = createBallHitFeedback(ball.maxHp);
+    ball.lastDamageOutcome = { hpDamage: 0, shieldAbsorbed: 0, immuneBlocked: false };
 }
 
 /* =========================================================
@@ -1706,6 +1743,16 @@ function resolveBumperCollision(ball, bumper) {
     ball.vy = ny * speed * 1.18;
     ball.bumperCooldown = 0.35;
     sfxEngine.play("bumperBoing");
+    spawnImpactShards(bumper.x + nx * bumper.r, bumper.y + ny * bumper.r, nx, ny, {
+        count: 6,
+        colors: ["#fff8be", "#e4dc6c", "#f79a3b"],
+        speedMin: 90,
+        speedMax: 210
+    });
+    if (ball.hitFeedback) {
+        ball.hitFeedback.squash = Math.max(ball.hitFeedback.squash, 0.22);
+        ball.hitFeedback.squashAngle = Math.atan2(ny, nx);
+    }
 }
 
 function resolveSpikeCollision(ball, spike) {
@@ -1733,7 +1780,18 @@ function healBall(ball, amount) {
     if (!ball || amount <= 0) return 0;
     const before = ball.hp;
     ball.hp = Math.min(ball.maxHp, ball.hp + amount);
-    return ball.hp - before;
+    const healed = ball.hp - before;
+    if (ball.hitFeedback && ball.hp > ball.hitFeedback.displayHp) {
+        ball.hitFeedback.displayHp = ball.hp;
+    }
+    if (healed >= 1) {
+        spawnFloatingText(ball.x, ball.y - ball.radius - 10, `+${Math.round(healed)}`, {
+            color: "#7ef0a1",
+            size: 14,
+            vy: -52
+        });
+    }
+    return healed;
 }
 
 function isBallMovementLocked(ball) {
@@ -2500,8 +2558,269 @@ function updateBall(ball, dt) {
 }
 
 /* =========================================================
-   11. COLLISION AND DAMAGE RULES
+   11. COLLISION, DAMAGE RULES, AND COMBAT HIT-FEEDBACK VFX
 ========================================================= */
+function prefersReducedMotion() {
+    return typeof window !== "undefined" && !!window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function triggerArenaShake(magnitude, duration = 0.2, biasX = 0, biasY = 0) {
+    if (!battle.vfx) return;
+    const scale = prefersReducedMotion() ? 0.2 : 1;
+    const mag = magnitude * scale;
+    if (mag >= battle.vfx.shakeMag || battle.vfx.shakeTime <= 0) {
+        battle.vfx.shakeMag = mag;
+        battle.vfx.shakeTime = duration;
+        battle.vfx.shakeDuration = Math.max(0.05, duration);
+        battle.vfx.shakeBiasX = biasX;
+        battle.vfx.shakeBiasY = biasY;
+    }
+}
+
+function spawnFloatingText(x, y, text, options = {}) {
+    if (!battle.vfx) return;
+    battle.vfx.floatingTexts.push({
+        x: clamp(x, arena.left + 26, arena.right - 26),
+        y: clamp(y, arena.top + 18, arena.bottom - 14),
+        vx: options.vx ?? randomBetween(-22, 22),
+        vy: options.vy ?? -74,
+        text: String(text),
+        color: options.color || "#ffffff",
+        stroke: options.stroke || "#07101f",
+        size: options.size || 16,
+        life: options.life || 0.72,
+        maxLife: options.life || 0.72,
+        scalePop: options.scalePop || 1.4
+    });
+    if (battle.vfx.floatingTexts.length > 18) {
+        battle.vfx.floatingTexts.shift();
+    }
+}
+
+function spawnImpactShards(x, y, nx, ny, options = {}) {
+    if (!battle.vfx) return;
+    const count = options.count || 14;
+    const colors = options.colors || ["#ffffff", "#6ccaff", "#2a9df4", "#f79a3b", "#ea5826"];
+    const speedMin = options.speedMin || 110;
+    const speedMax = options.speedMax || 320;
+    const tangentAngle = Math.atan2(ny, nx) + Math.PI / 2;
+
+    for (let i = 0; i < count; i++) {
+        const isTangent = i < Math.ceil(count * 0.65);
+        const sideSign = i % 2 === 0 ? 1 : -1;
+        const baseAngle = isTangent
+            ? tangentAngle + (sideSign > 0 ? 0 : Math.PI) + randomBetween(-0.62, 0.62)
+            : randomBetween(0, Math.PI * 2);
+        const speed = randomBetween(speedMin, speedMax);
+        const isDiamond = i % 3 !== 0;
+        battle.vfx.particles.push({
+            x, y,
+            vx: Math.cos(baseAngle) * speed,
+            vy: Math.sin(baseAngle) * speed,
+            size: isDiamond ? randomBetween(3.5, 7.2) : randomBetween(6, 13),
+            type: isDiamond ? "diamond" : "spark",
+            color: colors[i % colors.length],
+            angle: baseAngle,
+            spin: randomBetween(-9, 9),
+            life: randomBetween(0.22, 0.44),
+            maxLife: 0.44
+        });
+    }
+    if (battle.vfx.particles.length > 96) {
+        battle.vfx.particles.splice(0, battle.vfx.particles.length - 96);
+    }
+}
+
+function spawnClashImpact(x, y, nx, ny, impactSpeed, collisionResult) {
+    if (!battle.vfx) return;
+    const { damageToPlayer, damageToAI, playerClash, aiClash } = collisionResult;
+    const pOut = playerBall.lastDamageOutcome || {};
+    const aOut = aiBall.lastDamageOutcome || {};
+    const clashDominated = (playerClash && !aiClash) || (aiClash && !playerClash);
+    const maxHit = Math.max(damageToPlayer, damageToAI);
+    const isHeavy = maxHit >= 14 || clashDominated;
+    const anyBlocked = pOut.immuneBlocked || aOut.immuneBlocked || (pOut.shieldAbsorbed > 0 && damageToPlayer === 0) || (aOut.shieldAbsorbed > 0 && damageToAI === 0);
+    const intensity = clamp((impactSpeed - 120) / 360 + (isHeavy ? 0.25 : 0), 0.4, 1.0);
+
+    // 1. Crisp Micro Hit-Stop (36ms - 68ms)
+    battle.vfx.hitStop = Math.max(battle.vfx.hitStop, 0.036 + intensity * 0.032);
+
+    // 2. Directional Arena Screen Shake
+    triggerArenaShake(3.4 + intensity * 5.2, 0.16 + intensity * 0.1, nx, ny);
+
+    // 3. Subtle Arena Rim Flash
+    battle.vfx.arenaFlash = 0.14 + intensity * 0.06;
+    battle.vfx.arenaFlashColor = clashDominated
+        ? "#f2ec96"
+        : (anyBlocked && maxHit === 0)
+            ? "#8ee0ff"
+            : isHeavy
+                ? "#ffb074"
+                : "#d9efff";
+
+    // 4. Logo-Inspired Starburst + Tangent Slash + Dual Shockwaves
+    const impactAngle = Math.atan2(ny, nx);
+    battle.vfx.impacts.push({
+        x, y,
+        angle: impactAngle,
+        life: 0.30,
+        maxLife: 0.30,
+        radius: 56 + intensity * 38,
+        starScale: 0.85 + intensity * 0.55,
+        accent: clashDominated ? "#e4dc6c" : (anyBlocked && maxHit === 0) ? "#7ad8ff" : "#ffffff",
+        heavy: isHeavy
+    });
+    if (battle.vfx.impacts.length > 8) battle.vfx.impacts.shift();
+
+    // 5. Diamond Shards & Energy Sparks
+    const shardColors = clashDominated
+        ? ["#ffffff", "#f2ec96", "#e4dc6c", "#f79a3b"]
+        : (anyBlocked && maxHit === 0)
+            ? ["#ffffff", "#b8e0f0", "#6ccaff", "#2a9df4"]
+            : ["#ffffff", "#6ccaff", "#2a9df4", "#f79a3b", "#ea5826"];
+    spawnImpactShards(x, y, nx, ny, {
+        count: 14 + Math.round(intensity * 10),
+        colors: shardColors,
+        speedMin: 120 + intensity * 60,
+        speedMax: 290 + intensity * 140
+    });
+
+    // 6. Directional Squash-and-Stretch on Both Colliding Orbs
+    const squashAmount = 0.24 + intensity * 0.14;
+    [playerBall, aiBall].forEach(ball => {
+        if (!ball.hitFeedback) return;
+        ball.hitFeedback.squash = Math.max(ball.hitFeedback.squash, squashAmount);
+        ball.hitFeedback.squashAngle = impactAngle;
+    });
+
+    // 7. Floating Damage / Block / Clash Callouts
+    if (damageToAI > 0) {
+        const dmg = Math.round(damageToAI);
+        spawnFloatingText(aiBall.x + nx * 12, aiBall.y - aiBall.radius - 10, `-${dmg}`, {
+            color: dmg >= 14 ? "#ffe47a" : "#ffb067",
+            size: dmg >= 14 ? 20 : 17,
+            vx: nx * 38 + randomBetween(-14, 14),
+            vy: -88
+        });
+    } else if (aOut.immuneBlocked || aOut.shieldAbsorbed > 0) {
+        spawnFloatingText(aiBall.x + nx * 10, aiBall.y - aiBall.radius - 10,
+            aOut.immuneBlocked ? "BLOCKED" : `SHIELD -${Math.round(aOut.shieldAbsorbed)}`,
+            { color: "#9be4ff", size: 13, vx: nx * 24, vy: -70 }
+        );
+    }
+
+    if (damageToPlayer > 0) {
+        const dmg = Math.round(damageToPlayer);
+        spawnFloatingText(playerBall.x - nx * 12, playerBall.y - playerBall.radius - 10, `-${dmg}`, {
+            color: "#ff726b",
+            size: dmg >= 14 ? 20 : 17,
+            vx: -nx * 38 + randomBetween(-14, 14),
+            vy: -88
+        });
+    } else if (pOut.immuneBlocked || pOut.shieldAbsorbed > 0) {
+        spawnFloatingText(playerBall.x - nx * 10, playerBall.y - playerBall.radius - 10,
+            pOut.immuneBlocked ? "BLOCKED" : `SHIELD -${Math.round(pOut.shieldAbsorbed)}`,
+            { color: "#9be4ff", size: 13, vx: -nx * 24, vy: -70 }
+        );
+    }
+
+    if (clashDominated) {
+        spawnFloatingText(x, y - 22, "CLASH!", {
+            color: "#f2ec96",
+            size: 18,
+            vx: 0,
+            vy: -95,
+            life: 0.78
+        });
+    }
+}
+
+function spawnDestroyBurst(ball) {
+    if (!ball || !battle.vfx) return;
+    const isPlayer = ball === playerBall;
+    const colors = isPlayer
+        ? ["#ffffff", "#6ccaff", "#2a9df4", "#b8e0f0"]
+        : ["#ffffff", "#f79a3b", "#ea5826", "#f2ec96"];
+    triggerArenaShake(9.5, 0.34, 0, 0);
+    battle.vfx.arenaFlash = 0.24;
+    battle.vfx.arenaFlashColor = isPlayer ? "#6ccaff" : "#f79a3b";
+    battle.vfx.impacts.push({
+        x: ball.x, y: ball.y,
+        angle: 0,
+        life: 0.42,
+        maxLife: 0.42,
+        radius: 112,
+        starScale: 1.55,
+        accent: isPlayer ? "#6ccaff" : "#f79a3b",
+        heavy: true
+    });
+    spawnImpactShards(ball.x, ball.y, 1, 0, {
+        count: 28,
+        colors,
+        speedMin: 120,
+        speedMax: 390
+    });
+}
+
+function updateBattleVfx(dt) {
+    if (!battle.vfx) return;
+    const vfx = battle.vfx;
+
+    vfx.shakeTime = Math.max(0, vfx.shakeTime - dt);
+    if (vfx.shakeTime <= 0) vfx.shakeMag = 0;
+    vfx.arenaFlash = Math.max(0, vfx.arenaFlash - dt);
+
+    // Update starburst impacts
+    for (let i = vfx.impacts.length - 1; i >= 0; i--) {
+        vfx.impacts[i].life -= dt;
+        if (vfx.impacts[i].life <= 0) vfx.impacts.splice(i, 1);
+    }
+
+    // Update diamond shards & sparks
+    const drag = Math.pow(0.06, dt);
+    for (let i = vfx.particles.length - 1; i >= 0; i--) {
+        const p = vfx.particles[i];
+        p.life -= dt;
+        if (p.life <= 0) { vfx.particles.splice(i, 1); continue; }
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vx *= drag;
+        p.vy *= drag;
+        p.angle += p.spin * dt;
+    }
+
+    // Update floating damage callouts
+    for (let i = vfx.floatingTexts.length - 1; i >= 0; i--) {
+        const ft = vfx.floatingTexts[i];
+        ft.life -= dt;
+        if (ft.life <= 0) { vfx.floatingTexts.splice(i, 1); continue; }
+        ft.x += ft.vx * dt;
+        ft.y += ft.vy * dt;
+        ft.vy += 170 * dt;
+        ft.vx *= Math.pow(0.2, dt);
+    }
+
+    // Update per-ball flash, squash-and-stretch, and trailing HP bar
+    [playerBall, aiBall].forEach(ball => {
+        const fb = ball.hitFeedback;
+        if (!fb) return;
+        fb.hitFlash = Math.max(0, fb.hitFlash - dt);
+        fb.shieldFlash = Math.max(0, fb.shieldFlash - dt);
+        fb.hpBarFlash = Math.max(0, fb.hpBarFlash - dt);
+        fb.hpBarShake = Math.max(0, fb.hpBarShake - dt);
+        fb.squash = Math.max(0, fb.squash - dt * 1.9);
+
+        if (fb.hpHoldTimer > 0) {
+            fb.hpHoldTimer = Math.max(0, fb.hpHoldTimer - dt);
+        } else if (fb.displayHp > ball.hp) {
+            const dropRate = Math.max(55, (fb.displayHp - ball.hp) * 4.8);
+            fb.displayHp = Math.max(ball.hp, fb.displayHp - dropRate * dt);
+        } else {
+            fb.displayHp = ball.hp;
+        }
+    });
+}
+
 function hasDamageImmunity(target) {
     if (!target || !target.effects) return false;
     // KEBAL and PHASE protect their owner from both opponent collisions and arena hazards.
@@ -2511,29 +2830,80 @@ function hasDamageImmunity(target) {
 function applyDamage(target, amount, source = "collision") {
     const isDot = source === "volt-electric" || source === "blaze-burn" || source === "frost-freeze" || source === "web-trap";
     if (!target || amount <= 0) return 0;
+    target.lastDamageOutcome = { hpDamage: 0, shieldAbsorbed: 0, immuneBlocked: false };
+
     if (hasDamageImmunity(target)) {
+        target.lastDamageOutcome.immuneBlocked = true;
+        if (!isDot && target.hitFeedback) {
+            target.hitFeedback.shieldFlash = 0.24;
+        }
         if (!isDot && source !== "hazard") sfxEngine.play("shield", { volume: 0.75 });
+        if (!isDot && source !== "collision") {
+            spawnFloatingText(target.x, target.y - target.radius - 10, "BLOCKED", { color: "#9be4ff", size: 12.5, vy: -64 });
+        }
         return 0;
     }
 
     let remaining = amount;
+    let absorbed = 0;
     // BASTION's passive Iron Bulwark absorbs the first 15 incoming damage.
     if (target.skillState && target.skillState.skillShield > 0) {
-        const absorbed = Math.min(target.skillState.skillShield, remaining);
+        absorbed = Math.min(target.skillState.skillShield, remaining);
         target.skillState.skillShield -= absorbed;
         remaining -= absorbed;
-        if (!isDot && absorbed > 0) sfxEngine.play("shield", { volume: 0.8 });
+        target.lastDamageOutcome.shieldAbsorbed = absorbed;
+        if (!isDot && absorbed > 0) {
+            sfxEngine.play("shield", { volume: 0.8 });
+            if (target.hitFeedback) target.hitFeedback.shieldFlash = 0.22;
+        }
     }
-    if (remaining <= 0) return 0;
+    if (remaining <= 0) {
+        if (!isDot && source !== "collision" && absorbed > 0) {
+            spawnFloatingText(target.x, target.y - target.radius - 10, `SHIELD -${Math.round(absorbed)}`, { color: "#9be4ff", size: 12.5, vy: -64 });
+        }
+        return 0;
+    }
 
     const before = target.hp;
     target.hp = Math.max(0, target.hp - remaining);
-    return before - target.hp;
+    const dealt = before - target.hp;
+    target.lastDamageOutcome.hpDamage = dealt;
+
+    if (dealt > 0 && target.hitFeedback) {
+        if (!isDot) {
+            target.hitFeedback.hitFlash = 0.17;
+            target.hitFeedback.hpBarFlash = 0.24;
+            target.hitFeedback.hpBarShake = 0.16;
+            target.hitFeedback.hpHoldTimer = 0.22;
+            if (source !== "collision") {
+                const isPlayer = target === playerBall;
+                spawnFloatingText(target.x, target.y - target.radius - 10, `-${Math.round(dealt)}`, {
+                    color: isPlayer ? "#ff726b" : "#ffb067",
+                    size: dealt >= 8 ? 16 : 14,
+                    vy: -68
+                });
+                spawnImpactShards(target.x, target.y, 0, -1, {
+                    count: 7,
+                    colors: isPlayer ? ["#ffffff", "#ff726b", "#ea5826"] : ["#ffffff", "#ffe47a", "#f79a3b"],
+                    speedMin: 70,
+                    speedMax: 180
+                });
+                if (source === "hazard" || source === "frost-shatter") {
+                    triggerArenaShake(4.2, 0.16);
+                }
+            }
+        } else {
+            target.hitFeedback.hpBarFlash = Math.max(target.hitFeedback.hpBarFlash, 0.08);
+        }
+    }
+    return dealt;
 }
 
 function resolveCollisionDamage(damage) {
     const playerClash = playerBall.effects.clash > 0;
     const aiClash = aiBall.effects.clash > 0;
+    playerBall.lastDamageOutcome = { hpDamage: 0, shieldAbsorbed: 0, immuneBlocked: false };
+    aiBall.lastDamageOutcome = { hpDamage: 0, shieldAbsorbed: 0, immuneBlocked: false };
     let damageToPlayer = 0;
     let damageToAI = 0;
 
@@ -2550,7 +2920,7 @@ function resolveCollisionDamage(damage) {
     // Vampire heals 50% of the real HP damage it inflicts, after shield/immunity.
     applyVampireLifeDrain(playerBall, damageToAI);
     applyVampireLifeDrain(aiBall, damageToPlayer);
-    return { damageToPlayer, damageToAI };
+    return { damageToPlayer, damageToAI, playerClash, aiClash };
 }
 
 function handleBallCollision() {
@@ -2578,15 +2948,27 @@ function handleBallCollision() {
     playerBall.vx -= impulse * nx; playerBall.vy -= impulse * ny;
     aiBall.vx += impulse * nx; aiBall.vy += impulse * ny;
 
+    const contactX = playerBall.x + nx * playerBall.radius;
+    const contactY = playerBall.y + ny * playerBall.radius;
+
     if (battle.collisionCooldown <= 0) {
         const damage = clamp(Math.round(8 + impactSpeed * .02), 8, 18);
         sfxEngine.play("ballClash", { impactSpeed });
-        resolveCollisionDamage(damage);
+        const collisionResult = resolveCollisionDamage(damage);
+        spawnClashImpact(contactX, contactY, nx, ny, impactSpeed, collisionResult);
         // Both balls touch at the same instant, so both contact skills can trigger.
         applyCollisionSkills(playerBall, aiBall);
         applyCollisionSkills(aiBall, playerBall);
         battle.collisionCooldown = .55;
         checkBattleResult();
+    } else {
+        // Light ricochet spark when colliding inside damage cooldown
+        spawnImpactShards(contactX, contactY, nx, ny, {
+            count: 5,
+            colors: ["#ffffff", "#b8e0f0"],
+            speedMin: 70,
+            speedMax: 160
+        });
     }
 }
 
@@ -2717,15 +3099,19 @@ function checkBattleResult() {
     if (battle.phase !== "battle") return;
     if (playerBall.hp <= 0 && aiBall.hp <= 0) {
         sfxEngine.play("destroy");
+        spawnDestroyBurst(playerBall);
+        spawnDestroyBurst(aiBall);
         if (battle.stage === 5) {
             battle.roundResolved = true;
             scheduleNextBossRound();
         } else finishBattle("DRAW!", "Kedua bola kehabisan HP pada tabrakan yang sama.");
     } else if (aiBall.hp <= 0) {
         sfxEngine.play("destroy");
+        spawnDestroyBurst(aiBall);
         resolveRound(true);
     } else if (playerBall.hp <= 0) {
         sfxEngine.play("destroy");
+        spawnDestroyBurst(playerBall);
         resolveRound(false);
     }
 }
@@ -2743,6 +3129,8 @@ function activateSuddenDeath() {
 
 function updateBattle(dt) {
     if (!battle.active) return;
+    updateBattleVfx(dt);
+
     if (battle.phase === "aim") {
         battle.aimTimer -= dt;
         const currentSecond = Math.ceil(Math.max(0, battle.aimTimer));
@@ -2754,6 +3142,12 @@ function updateBattle(dt) {
         return;
     }
     if (battle.phase !== "battle") return;
+
+    // Brief arcade hit-stop freezes physics for 36-68ms on heavy clashes while VFX animate.
+    if (battle.vfx && battle.vfx.hitStop > 0) {
+        battle.vfx.hitStop = Math.max(0, battle.vfx.hitStop - dt);
+        return;
+    }
 
     battle.elapsed += dt;
     if (!battle.suddenDeath && battle.elapsed >= 45) activateSuddenDeath();
@@ -2888,6 +3282,17 @@ function drawArena() {
     battleCtx.lineWidth = 4;
     battleCtx.strokeRect(arena.left - 1, arena.top - 1, w + 2, h + 2);
 
+    // Subtle impact rim flash on heavy clashes
+    if (battle.vfx && battle.vfx.arenaFlash > 0) {
+        const flashAlpha = clamp(battle.vfx.arenaFlash / 0.2, 0, 1);
+        battleCtx.save();
+        battleCtx.globalAlpha = flashAlpha * 0.45;
+        battleCtx.strokeStyle = battle.vfx.arenaFlashColor || "#ffffff";
+        battleCtx.lineWidth = 3;
+        battleCtx.strokeRect(arena.left + 2, arena.top + 2, w - 4, h - 4);
+        battleCtx.restore();
+    }
+
     // Corner metallic clamp accents
     const clampLen = 18;
     battleCtx.strokeStyle = battle.suddenDeath ? "#ffc7b3" : "#b8e0f0";
@@ -2911,35 +3316,57 @@ function drawArena() {
 function drawHealthBar(x, y, ball, alignRight = false) {
     const width = 264;
     const height = 16;
+    const fb = ball.hitFeedback;
     const ratio = clamp(ball.hp / ball.maxHp, 0, 1);
+    const displayHp = fb ? Math.max(ball.hp, fb.displayHp) : ball.hp;
+    const ghostRatio = clamp(displayHp / ball.maxHp, 0, 1);
     const shield = ball.skillState?.skillShield || 0;
     const shieldRatio = clamp(shield / ball.maxHp, 0, 1);
+
+    // Crisp micro-recoil on the damaged fighter's HP bar
+    const barShake = fb && fb.hpBarShake > 0 ? (fb.hpBarShake / 0.16) * 2.8 : 0;
+    const shakeOffX = barShake > 0 ? (Math.sin(battle.elapsed * 95) * barShake) : 0;
+    const shakeOffY = barShake > 0 ? (Math.cos(battle.elapsed * 80) * barShake * 0.65) : 0;
+    const bx = x + shakeOffX;
+    const by = y + shakeOffY;
 
     battleCtx.save();
     // Fighter Name + HP Numeric Readout on one clean row
     battleCtx.font = `700 12px ${FONT_DISPLAY}`;
     battleCtx.fillStyle = "#f2f7ff";
     battleCtx.textAlign = alignRight ? "right" : "left";
-    battleCtx.fillText(ball.name, alignRight ? x + width : x, y - 8);
+    battleCtx.fillText(ball.name, alignRight ? bx + width : bx, by - 8);
 
+    const flashActive = fb && fb.hpBarFlash > 0;
     battleCtx.font = `700 12px ${FONT_DISPLAY}`;
-    battleCtx.fillStyle = alignRight ? "#f79a3b" : "#6ccaff";
+    battleCtx.fillStyle = flashActive ? "#ffffff" : (alignRight ? "#f79a3b" : "#6ccaff");
     battleCtx.textAlign = alignRight ? "left" : "right";
-    battleCtx.fillText(`${Math.ceil(ball.hp)} / ${ball.maxHp}`, alignRight ? x : x + width, y - 8);
+    battleCtx.fillText(`${Math.ceil(ball.hp)} / ${ball.maxHp}`, alignRight ? bx : bx + width, by - 8);
 
     // Armored beveled track
-    traceChamferRect(battleCtx, x, y, width, height, 5);
+    traceChamferRect(battleCtx, bx, by, width, height, 5);
     battleCtx.fillStyle = "#0b1628";
     battleCtx.fill();
 
     // Clipped HP Fill (directional symmetry: Player fills L->R, AI fills R->L)
     battleCtx.save();
-    traceChamferRect(battleCtx, x + 1, y + 1, width - 2, height - 2, 4);
+    traceChamferRect(battleCtx, bx + 1, by + 1, width - 2, height - 2, 4);
     battleCtx.clip();
 
+    // Fighting-game white/gold trailing damage ghost bar
+    if (ghostRatio > ratio + 0.002) {
+        const ghostW = (width - 2) * ghostRatio;
+        const ghostX = alignRight ? bx + width - 1 - ghostW : bx + 1;
+        const ghostGrad = battleCtx.createLinearGradient(0, by, 0, by + height);
+        ghostGrad.addColorStop(0, "#ffffff");
+        ghostGrad.addColorStop(1, "#f2cf66");
+        battleCtx.fillStyle = ghostGrad;
+        battleCtx.fillRect(ghostX, by + 1, ghostW, height - 2);
+    }
+
     const fillW = (width - 2) * ratio;
-    const fillX = alignRight ? x + width - 1 - fillW : x + 1;
-    const barGrad = battleCtx.createLinearGradient(0, y, 0, y + height);
+    const fillX = alignRight ? bx + width - 1 - fillW : bx + 1;
+    const barGrad = battleCtx.createLinearGradient(0, by, 0, by + height);
     if (alignRight) {
         barGrad.addColorStop(0, "#ff9957");
         barGrad.addColorStop(0.5, "#ea5826");
@@ -2950,32 +3377,38 @@ function drawHealthBar(x, y, ball, alignRight = false) {
         barGrad.addColorStop(1, "#145c9e");
     }
     battleCtx.fillStyle = barGrad;
-    battleCtx.fillRect(fillX, y + 1, fillW, height - 2);
+    battleCtx.fillRect(fillX, by + 1, fillW, height - 2);
+
+    // Brief white damage flash sweep inside HP bar
+    if (flashActive) {
+        battleCtx.fillStyle = `rgba(255, 255, 255, ${clamp(fb.hpBarFlash / 0.24, 0, 1) * 0.45})`;
+        battleCtx.fillRect(fillX, by + 1, fillW, height - 2);
+    }
 
     // Bastion Shield overlay bar
     if (shield > 0) {
         const shW = Math.min(width - 2, (width - 2) * shieldRatio);
-        const shX = alignRight ? x + 1 : x + width - 1 - shW;
-        battleCtx.fillStyle = "rgba(184, 224, 240, 0.82)";
-        battleCtx.fillRect(shX, y + 1, shW, 4);
+        const shX = alignRight ? bx + 1 : bx + width - 1 - shW;
+        battleCtx.fillStyle = "rgba(184, 224, 240, 0.85)";
+        battleCtx.fillRect(shX, by + 1, shW, 4);
     }
 
     // Subtle 25% tactical ticks
     battleCtx.strokeStyle = "rgba(7, 14, 26, 0.42)";
     battleCtx.lineWidth = 1;
     for (let i = 1; i < 4; i++) {
-        const tx = x + (width / 4) * i;
+        const tx = bx + (width / 4) * i;
         battleCtx.beginPath();
-        battleCtx.moveTo(tx, y + 1);
-        battleCtx.lineTo(tx, y + height - 1);
+        battleCtx.moveTo(tx, by + 1);
+        battleCtx.lineTo(tx, by + height - 1);
         battleCtx.stroke();
     }
     battleCtx.restore();
 
-    // Outer steel bevel rim
-    traceChamferRect(battleCtx, x, y, width, height, 5);
-    battleCtx.strokeStyle = "#7a9ec7";
-    battleCtx.lineWidth = 1.5;
+    // Outer steel bevel rim (flashes hot white/coral on hit)
+    traceChamferRect(battleCtx, bx, by, width, height, 5);
+    battleCtx.strokeStyle = flashActive ? (alignRight ? "#ffe49e" : "#ff9b8e") : "#7a9ec7";
+    battleCtx.lineWidth = flashActive ? 2.1 : 1.5;
     battleCtx.stroke();
     battleCtx.restore();
 }
@@ -3029,16 +3462,30 @@ function drawBall(ball) {
     const teamColor = isPlayer ? "#6ccaff" : "#f79a3b";
     const skinSpec = BALL_SKIN_SPECS[ball.ballId];
     const skinImg = BALL_SKIN_IMAGES[ball.ballId];
+    const fb = ball.hitFeedback;
+
+    // Directional Squash-and-Stretch + Hit-Stop Micro Jitter on the orb body
+    battleCtx.save();
+    const jitter = (fb && fb.hitFlash > 0.08 && battle.vfx?.hitStop > 0) ? 2.2 : 0;
+    const jx = jitter ? randomBetween(-jitter, jitter) : 0;
+    const jy = jitter ? randomBetween(-jitter, jitter) : 0;
+    battleCtx.translate(ball.x + jx, ball.y + jy);
+    if (fb && fb.squash > 0.004) {
+        const s = fb.squash;
+        battleCtx.rotate(fb.squashAngle);
+        battleCtx.scale(1 - s * 0.62, 1 + s * 0.56);
+        battleCtx.rotate(-fb.squashAngle);
+    }
 
     // Outer team marker ring so Player vs AI is always clear regardless of skin.
     battleCtx.save();
-    battleCtx.strokeStyle = teamColor;
-    battleCtx.lineWidth = 2.5;
-    battleCtx.shadowColor = teamColor;
-    battleCtx.shadowBlur = 12;
-    battleCtx.globalAlpha *= 0.9;
+    battleCtx.strokeStyle = (fb && fb.hitFlash > 0.06) ? "#ffffff" : teamColor;
+    battleCtx.lineWidth = (fb && fb.hitFlash > 0.06) ? 3.5 : 2.5;
+    battleCtx.shadowColor = (fb && fb.hitFlash > 0.06) ? "#ffffff" : teamColor;
+    battleCtx.shadowBlur = (fb && fb.hitFlash > 0.06) ? 18 : 12;
+    battleCtx.globalAlpha *= 0.92;
     battleCtx.beginPath();
-    battleCtx.arc(ball.x, ball.y, ball.radius + 3, 0, Math.PI * 2);
+    battleCtx.arc(0, 0, ball.radius + 3, 0, Math.PI * 2);
     battleCtx.stroke();
     battleCtx.restore();
 
@@ -3047,16 +3494,57 @@ function drawBall(ball) {
         battleCtx.save();
         battleCtx.shadowColor = ball.color;
         battleCtx.shadowBlur = 16;
-        battleCtx.drawImage(skinImg, ball.x - drawSize / 2, ball.y - drawSize / 2, drawSize, drawSize);
+        battleCtx.drawImage(skinImg, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
         battleCtx.restore();
     } else {
-        const g = battleCtx.createRadialGradient(ball.x - 9, ball.y - 10, 2, ball.x, ball.y, ball.radius);
+        const g = battleCtx.createRadialGradient(-9, -10, 2, 0, 0, ball.radius);
         g.addColorStop(0, "#fff"); g.addColorStop(.3, ball.color); g.addColorStop(1, "#101c30");
         battleCtx.shadowColor = ball.color; battleCtx.shadowBlur = 22;
-        battleCtx.beginPath(); battleCtx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2); battleCtx.fillStyle = g; battleCtx.fill();
+        battleCtx.beginPath(); battleCtx.arc(0, 0, ball.radius, 0, Math.PI * 2); battleCtx.fillStyle = g; battleCtx.fill();
         battleCtx.shadowBlur = 0; battleCtx.strokeStyle = teamColor; battleCtx.lineWidth = 2; battleCtx.stroke();
-        battleCtx.beginPath(); battleCtx.arc(ball.x - 8, ball.y - 9, 6, 0, Math.PI * 2); battleCtx.fillStyle = "rgba(255,255,255,.75)"; battleCtx.fill();
+        battleCtx.beginPath(); battleCtx.arc(-8, -9, 6, 0, Math.PI * 2); battleCtx.fillStyle = "rgba(255,255,255,.75)"; battleCtx.fill();
     }
+
+    // Crisp Circular Damage Flash Overlay (white-hot -> crimson/orange)
+    if (fb && fb.hitFlash > 0) {
+        const p = clamp(fb.hitFlash / 0.17, 0, 1);
+        battleCtx.save();
+        battleCtx.beginPath();
+        battleCtx.arc(0, 0, ball.radius + 1, 0, Math.PI * 2);
+        const flashGrad = battleCtx.createRadialGradient(0, 0, 2, 0, 0, ball.radius + 1);
+        if (p > 0.55) {
+            flashGrad.addColorStop(0, `rgba(255, 255, 255, ${p * 0.88})`);
+            flashGrad.addColorStop(1, `rgba(255, 130, 90, ${p * 0.65})`);
+        } else {
+            flashGrad.addColorStop(0, `rgba(255, 210, 170, ${p * 0.65})`);
+            flashGrad.addColorStop(1, `rgba(239, 68, 68, ${p * 0.72})`);
+        }
+        battleCtx.fillStyle = flashGrad;
+        battleCtx.fill();
+        battleCtx.restore();
+    }
+
+    // Hexagonal Ice-Cyan Ward Ripple when damage is blocked by Kebal / Bastion Shield
+    if (fb && fb.shieldFlash > 0) {
+        const p = clamp(fb.shieldFlash / 0.24, 0, 1);
+        const hexR = ball.radius + 7 + (1 - p) * 14;
+        battleCtx.save();
+        battleCtx.globalAlpha = p * 0.9;
+        battleCtx.strokeStyle = "#b8ecff";
+        battleCtx.lineWidth = 2.6 * p + 0.8;
+        battleCtx.beginPath();
+        for (let i = 0; i < 6; i++) {
+            const a = (Math.PI / 3) * i - Math.PI / 6;
+            const px = Math.cos(a) * hexR;
+            const py = Math.sin(a) * hexR;
+            if (i === 0) battleCtx.moveTo(px, py);
+            else battleCtx.lineTo(px, py);
+        }
+        battleCtx.closePath();
+        battleCtx.stroke();
+        battleCtx.restore();
+    }
+    battleCtx.restore();
 
     drawBallEffect(ball);
     battleCtx.restore();
@@ -3376,9 +3864,182 @@ function drawBattleResult() {
     battleCtx.fillRect(0, 0, WIDTH, HEIGHT);
 }
 
+function drawBattleVfx() {
+    if (!battle.vfx) return;
+    const vfx = battle.vfx;
+
+    // 1. Logo-Inspired Starburst Impacts, Tangent Slash & Dual Shockwave Rings
+    vfx.impacts.forEach(imp => {
+        const t = 1 - clamp(imp.life / imp.maxLife, 0, 1); // 0 -> 1
+        const easeOut = 1 - Math.pow(1 - t, 3);
+        const fade = clamp(1 - t, 0, 1);
+
+        battleCtx.save();
+        battleCtx.translate(imp.x, imp.y);
+        battleCtx.rotate(imp.angle);
+
+        // Outer Expanding Shockwave Ring
+        const ringR = 10 + imp.radius * easeOut;
+        battleCtx.save();
+        battleCtx.globalAlpha = fade * 0.78;
+        battleCtx.strokeStyle = imp.accent;
+        battleCtx.lineWidth = (1 - t) * (imp.heavy ? 4.5 : 3.2) + 0.8;
+        battleCtx.beginPath();
+        battleCtx.arc(0, 0, ringR, 0, Math.PI * 2);
+        battleCtx.stroke();
+
+        // Inner Echo Ring (cobalt vs orange split)
+        if (t > 0.08) {
+            const innerR = 6 + imp.radius * 0.68 * Math.pow(t, 0.72);
+            battleCtx.globalAlpha = fade * 0.55;
+            battleCtx.lineWidth = 1.8;
+            battleCtx.strokeStyle = "#6ccaff";
+            battleCtx.beginPath();
+            battleCtx.arc(0, 0, innerR, Math.PI * 0.5, Math.PI * 1.5);
+            battleCtx.stroke();
+            battleCtx.strokeStyle = "#f79a3b";
+            battleCtx.beginPath();
+            battleCtx.arc(0, 0, innerR, -Math.PI * 0.5, Math.PI * 0.5);
+            battleCtx.stroke();
+        }
+        battleCtx.restore();
+
+        // Sharp Tangent Impact Slash Line
+        if (t < 0.65) {
+            const slashFade = 1 - t / 0.65;
+            const slashLen = (32 + imp.radius * 0.75) * (0.55 + easeOut * 0.65);
+            const slashW = Math.max(1.2, 5.5 * slashFade);
+            battleCtx.save();
+            battleCtx.globalAlpha = slashFade * 0.92;
+            battleCtx.fillStyle = "#ffffff";
+            battleCtx.beginPath();
+            battleCtx.moveTo(0, -slashLen);
+            battleCtx.lineTo(slashW, 0);
+            battleCtx.lineTo(0, slashLen);
+            battleCtx.lineTo(-slashW, 0);
+            battleCtx.closePath();
+            battleCtx.fill();
+            battleCtx.restore();
+        }
+
+        // Jagged White-Hot / Cobalt / Flame Starburst (directly echoing orbclash-logo.webp)
+        if (t < 0.55) {
+            const starFade = 1 - t / 0.55;
+            const s = imp.starScale * (0.65 + easeOut * 0.75);
+            battleCtx.save();
+            battleCtx.scale(s, s);
+            battleCtx.globalAlpha = starFade;
+
+            const drawHalfStar = (dir, fill) => {
+                battleCtx.fillStyle = fill;
+                battleCtx.beginPath();
+                battleCtx.moveTo(0, -34);
+                battleCtx.lineTo(dir * 7, -14);
+                battleCtx.lineTo(dir * 22, -21);
+                battleCtx.lineTo(dir * 12, -6);
+                battleCtx.lineTo(dir * 26, 0);
+                battleCtx.lineTo(dir * 12, 6);
+                battleCtx.lineTo(dir * 21, 20);
+                battleCtx.lineTo(dir * 7, 13);
+                battleCtx.lineTo(0, 34);
+                battleCtx.closePath();
+                battleCtx.fill();
+            };
+
+            drawHalfStar(-1, "#6ccaff");
+            drawHalfStar(1, "#f79a3b");
+
+            // White-hot inner starburst core
+            battleCtx.scale(0.58, 0.58);
+            drawHalfStar(-1, "#ffffff");
+            drawHalfStar(1, "#ffffff");
+            battleCtx.restore();
+        }
+
+        battleCtx.restore();
+    });
+
+    // 2. Faceted Diamond Shards & Stretched Spark Needles
+    vfx.particles.forEach(p => {
+        const alpha = clamp(p.life / p.maxLife, 0, 1);
+        battleCtx.save();
+        battleCtx.translate(p.x, p.y);
+        battleCtx.globalAlpha = alpha;
+        battleCtx.fillStyle = p.color;
+
+        if (p.type === "diamond") {
+            battleCtx.rotate(p.angle);
+            const sz = p.size * (0.45 + alpha * 0.65);
+            battleCtx.beginPath();
+            battleCtx.moveTo(0, -sz);
+            battleCtx.lineTo(sz * 0.55, 0);
+            battleCtx.lineTo(0, sz);
+            battleCtx.lineTo(-sz * 0.55, 0);
+            battleCtx.closePath();
+            battleCtx.fill();
+        } else {
+            const velAngle = Math.atan2(p.vy, p.vx);
+            battleCtx.rotate(velAngle);
+            const len = p.size * (0.4 + alpha * 0.8);
+            battleCtx.fillRect(-len * 0.5, -1.2, len, 2.4);
+        }
+        battleCtx.restore();
+    });
+
+    // 3. Crisp Floating Arcade Damage & Callout Numbers
+    vfx.floatingTexts.forEach(ft => {
+        const progress = 1 - clamp(ft.life / ft.maxLife, 0, 1);
+        const alpha = progress < 0.72 ? 1 : clamp((1 - progress) / 0.28, 0, 1);
+        const punchScale = progress < 0.16
+            ? 1 + (ft.scalePop - 1) * (1 - progress / 0.16)
+            : 1;
+
+        battleCtx.save();
+        battleCtx.translate(ft.x, ft.y);
+        battleCtx.scale(punchScale, punchScale);
+        battleCtx.globalAlpha = alpha;
+        battleCtx.font = `700 ${ft.size}px ${FONT_DISPLAY}`;
+        battleCtx.textAlign = "center";
+        battleCtx.textBaseline = "middle";
+        battleCtx.lineWidth = 4;
+        battleCtx.lineJoin = "miter";
+        battleCtx.strokeStyle = ft.stroke;
+        battleCtx.strokeText(ft.text, 0, 0);
+        battleCtx.fillStyle = ft.color;
+        battleCtx.fillText(ft.text, 0, 0);
+        battleCtx.restore();
+    });
+}
+
 function drawBattle() {
-    drawBattleBackground(); drawArena(); drawStageObstacles(); drawPowerUpItems(); drawSkillObjects(); drawBattleHUD();
-    drawAimArrow(); drawBall(playerBall); drawBall(aiBall); drawPhaseInformation(); drawBattleResult();
+    drawBattleBackground();
+
+    // Apply directional camera shake strictly to the arena playfield & combat layer
+    let shakeX = 0;
+    let shakeY = 0;
+    if (battle.vfx && battle.vfx.shakeTime > 0 && battle.vfx.shakeMag > 0.05) {
+        const decay = battle.vfx.shakeTime / battle.vfx.shakeDuration;
+        const mag = battle.vfx.shakeMag * decay * decay;
+        const kick = Math.sin(decay * Math.PI * 5);
+        shakeX = battle.vfx.shakeBiasX * mag * 0.55 * kick + randomBetween(-mag, mag) * 0.65;
+        shakeY = battle.vfx.shakeBiasY * mag * 0.55 * kick + randomBetween(-mag, mag) * 0.65;
+    }
+
+    battleCtx.save();
+    battleCtx.translate(shakeX, shakeY);
+    drawArena();
+    drawStageObstacles();
+    drawPowerUpItems();
+    drawSkillObjects();
+    drawAimArrow();
+    drawBall(playerBall);
+    drawBall(aiBall);
+    drawBattleVfx();
+    battleCtx.restore();
+
+    drawBattleHUD();
+    drawPhaseInformation();
+    drawBattleResult();
 }
 
 /* =========================================================
