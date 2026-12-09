@@ -89,6 +89,18 @@
                 <rect x="11" y="9" width="2" height="6" fill="currentColor"/>
                 <rect x="11" y="16.5" width="2" height="2" fill="currentColor"/>
             </symbol>
+            <symbol id="ic-pause" viewBox="0 0 24 24">
+                <polygon points="6,4.5 10.5,4.5 10.5,19.5 6,19.5" fill="currentColor"/>
+                <polygon points="13.5,4.5 18,4.5 18,19.5 13.5,19.5" fill="currentColor"/>
+            </symbol>
+            <symbol id="ic-sliders" viewBox="0 0 24 24">
+                <line x1="4" y1="7" x2="20" y2="7" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/>
+                <line x1="4" y1="12" x2="20" y2="12" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/>
+                <line x1="4" y1="17" x2="20" y2="17" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/>
+                <rect x="7" y="4.5" width="4" height="5" fill="currentColor"/>
+                <rect x="14" y="9.5" width="4" height="5" fill="currentColor"/>
+                <rect x="9" y="14.5" width="4" height="5" fill="currentColor"/>
+            </symbol>
             <!-- Stage Tactical Schematics -->
             <symbol id="ic-stage-1" viewBox="0 0 64 36">
                 <rect x="3" y="3" width="58" height="30" fill="none" stroke="currentColor" stroke-width="2" opacity="0.55"/>
@@ -559,6 +571,12 @@
                     <canvas id="battleCanvas" width="960" height="540" aria-label="OrbClash battle arena"></canvas>
 
                     <div class="battle-controls">
+                        <button id="pauseBattleBtn" class="arcade-btn btn-indigo btn-xs" type="button" title="Jeda permainan [ESC / P]">
+                            <span class="btn-face">
+                                <svg class="ic"><use href="#ic-pause"></use></svg>
+                                <span>PAUSE</span>
+                            </span>
+                        </button>
                         <button id="restartBattleBtn" class="arcade-btn btn-steel btn-xs" type="button" title="Ulangi stage">
                             <span class="btn-face">
                                 <svg class="ic"><use href="#ic-replay"></use></svg>
@@ -594,6 +612,125 @@
                                 <span class="powerup-label">PHASE<small id="timer-phase">READY</small></span>
                                 <b id="count-phase">0</b>
                             </button>
+                        </div>
+                    </div>
+
+                    <!-- In-Game Pause Menu & Settings Overlay -->
+                    <div id="pauseOverlay" class="pause-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pauseTitle">
+                        <div class="bevel-plate pause-card">
+                            <div class="plate-inner pause-card-inner">
+                                <div class="pause-header">
+                                    <div class="pause-title-row">
+                                        <span class="pause-crest"><svg class="ic"><use href="#ic-pause"></use></svg></span>
+                                        <h2 id="pauseTitle">PERTARUNGAN DIJEDA</h2>
+                                    </div>
+                                    <span id="pauseStagePill" class="pause-stage-pill">STAGE 01 · CLASSIC EMPTY ARENA</span>
+                                </div>
+
+                                <div class="pause-tabs" role="tablist" aria-label="Navigasi menu jeda">
+                                    <button id="pauseTabMenu" class="pause-tab-btn active" data-pause-tab="menu" type="button" role="tab" aria-selected="true">
+                                        <svg class="ic"><use href="#ic-pause"></use></svg>
+                                        <span>MENU JEDA</span>
+                                    </button>
+                                    <button id="pauseTabSettings" class="pause-tab-btn" data-pause-tab="settings" type="button" role="tab" aria-selected="false">
+                                        <svg class="ic"><use href="#ic-sliders"></use></svg>
+                                        <span>PENGATURAN</span>
+                                    </button>
+                                </div>
+
+                                <!-- Pause Main Menu Panel -->
+                                <div id="pausePanelMenu" class="pause-panel">
+                                    <button id="pauseResumeBtn" class="arcade-btn btn-emerald btn-lg pause-primary-btn" type="button">
+                                        <span class="btn-face">
+                                            <svg class="ic"><use href="#ic-play"></use></svg>
+                                            <span>LANJUTKAN PERTARUNGAN</span>
+                                        </span>
+                                    </button>
+
+                                    <div class="pause-action-grid">
+                                        <button id="pauseOpenSettingsBtn" class="arcade-btn btn-indigo btn-md" type="button">
+                                            <span class="btn-face">
+                                                <svg class="ic"><use href="#ic-sliders"></use></svg>
+                                                <span>PENGATURAN</span>
+                                            </span>
+                                        </button>
+                                        <button id="pauseRestartBtn" class="arcade-btn btn-cobalt btn-md" type="button">
+                                            <span class="btn-face">
+                                                <svg class="ic"><use href="#ic-replay"></use></svg>
+                                                <span>ULANGI STAGE</span>
+                                            </span>
+                                        </button>
+                                        <button id="pauseShopBtn" class="arcade-btn btn-gold btn-md" type="button">
+                                            <span class="btn-face">
+                                                <svg class="ic"><use href="#ic-shop"></use></svg>
+                                                <span>BUKA SHOP</span>
+                                            </span>
+                                        </button>
+                                        <button id="pauseStoryBtn" class="arcade-btn btn-steel btn-md" type="button">
+                                            <span class="btn-face">
+                                                <svg class="ic"><use href="#ic-back"></use></svg>
+                                                <span>STORY MODE</span>
+                                            </span>
+                                        </button>
+                                    </div>
+
+                                    <p class="pause-shortcut-note">Tekan <span class="keycap-inline">ESC</span> atau <span class="keycap-inline">P</span> untuk melanjutkan.</p>
+                                </div>
+
+                                <!-- In-Game Settings Panel (Synced Live with Main Settings) -->
+                                <div id="pausePanelSettings" class="pause-panel hidden">
+                                    <div class="pause-audio-group">
+                                        <div class="setting-item">
+                                            <div class="setting-label">
+                                                <button id="pauseMusicMuteBtn" class="icon-toggle-btn" type="button" aria-label="Bisukan atau aktifkan musik">
+                                                    <svg class="ic"><use href="#ic-volume"></use></svg>
+                                                </button>
+                                                <span class="setting-name">MUSIK (BGM)</span>
+                                                <strong id="pauseMusicValue" class="setting-val">70%</strong>
+                                            </div>
+                                            <input class="armored-slider slider-blue" type="range" id="pauseMusicSlider" min="0" max="100" value="70">
+                                        </div>
+
+                                        <div class="setting-item">
+                                            <div class="setting-label">
+                                                <button id="pauseSfxMuteBtn" class="icon-toggle-btn" type="button" aria-label="Bisukan atau aktifkan efek suara">
+                                                    <svg class="ic"><use href="#ic-volume"></use></svg>
+                                                </button>
+                                                <span class="setting-name">EFEK SUARA (SFX)</span>
+                                                <strong id="pauseSfxValue" class="setting-val">80%</strong>
+                                            </div>
+                                            <input class="armored-slider slider-orange" type="range" id="pauseSfxSlider" min="0" max="100" value="80">
+                                        </div>
+                                    </div>
+
+                                    <div class="pause-settings-tools">
+                                        <button id="pauseTestHitBtn" class="arcade-btn btn-steel btn-sm" type="button">
+                                            <span class="btn-face">
+                                                <svg class="ic"><use href="#ic-clash"></use></svg>
+                                                <span>UJI SFX TABRAKAN</span>
+                                            </span>
+                                        </button>
+                                        <span class="pause-controls-mini">
+                                            <span class="keycap-inline">1</span><span class="keycap-inline">2</span><span class="keycap-inline">3</span> Power-Up · <span class="keycap-inline">ESC</span> Jeda
+                                        </span>
+                                    </div>
+
+                                    <div class="pause-settings-footer">
+                                        <button id="pauseBackToMenuBtn" class="arcade-btn btn-steel btn-md" type="button">
+                                            <span class="btn-face">
+                                                <svg class="ic"><use href="#ic-back"></use></svg>
+                                                <span>KEMBALI</span>
+                                            </span>
+                                        </button>
+                                        <button id="pauseSettingsResumeBtn" class="arcade-btn btn-emerald btn-md" type="button">
+                                            <span class="btn-face">
+                                                <svg class="ic"><use href="#ic-play"></use></svg>
+                                                <span>LANJUTKAN</span>
+                                            </span>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
                     </div>
 
@@ -693,7 +830,7 @@
 
         <footer class="game-footer">
             <span>ORBCLASH: SKILL ARENA · V0.2</span>
-            <span>BIDIK: MOUSE / TOUCH · POWER-UP: [1] [2] [3]</span>
+            <span>BIDIK: MOUSE / TOUCH · POWER-UP: [1] [2] [3] · PAUSE: [ESC / P]</span>
         </footer>
     </main>
 </body>

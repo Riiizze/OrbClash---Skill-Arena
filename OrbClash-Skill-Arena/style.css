@@ -1819,9 +1819,9 @@ button.bevel-plate > .plate-inner,
     position: absolute;
     z-index: 8;
     top: 10px;
-    right: 16px;
+    right: 14px;
     display: flex;
-    gap: 8px;
+    gap: 6px;
 }
 
 /* Docked Bottom-Left Power-Up Rail — Strictly Below y=485 Arena Floor */
@@ -1934,6 +1934,183 @@ button.bevel-plate > .plate-inner,
     font-weight: 700;
     clip-path: polygon(4px 0, calc(100% - 4px) 0, 100% 50%, calc(100% - 4px) 100%, 4px 100%, 0 50%);
     font-variant-numeric: tabular-nums;
+}
+
+/* In-Game Pause Menu & Settings Overlay */
+.pause-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+    background: rgba(4, 9, 18, 0.84);
+}
+
+.pause-card {
+    width: min(490px, 94%);
+    --cut-md: 15px;
+    background: linear-gradient(180deg, #98dcff 0%, #4e6f98 42%, #243854 78%, #6ccaff 100%);
+}
+
+.pause-card > .plate-inner.pause-card-inner {
+    padding: 20px 24px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    background: linear-gradient(180deg, #172b4a 0%, #0b1628 100%);
+}
+
+.pause-header {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    text-align: center;
+}
+
+.pause-title-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.pause-crest {
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    font-size: 16px;
+    color: var(--clash-blue-hi);
+    background: rgba(42, 157, 244, 0.16);
+    border: 1px solid rgba(108, 202, 255, 0.5);
+    clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
+}
+
+.pause-header h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 23px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--text-primary);
+}
+
+.pause-stage-pill {
+    padding: 3px 11px;
+    font-family: var(--font-display);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--clash-blue-hi);
+    background: rgba(9, 19, 36, 0.82);
+    border: 1px solid rgba(126, 158, 196, 0.35);
+}
+
+.pause-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+}
+
+.pause-tab-btn {
+    padding: 8px 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    font-family: var(--font-display);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--text-secondary);
+    background: rgba(9, 19, 36, 0.78);
+    border: 1px solid rgba(126, 158, 196, 0.32);
+    clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%);
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.pause-tab-btn > * { pointer-events: none; }
+.pause-tab-btn:hover {
+    color: var(--text-primary);
+    background: #1b3459;
+}
+.pause-tab-btn.active {
+    color: #ffffff;
+    background: linear-gradient(180deg, #277fc9 0%, #17548f 100%);
+    border-color: var(--clash-blue-hi);
+}
+
+.pause-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.pause-primary-btn {
+    width: 100%;
+}
+
+.pause-action-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 9px;
+}
+
+.pause-action-grid .arcade-btn {
+    width: 100%;
+}
+
+.pause-shortcut-note {
+    margin: 2px 0 0;
+    text-align: center;
+    font-size: 11.5px;
+    color: var(--text-muted);
+}
+
+.keycap-inline {
+    display: inline-block;
+    padding: 1px 6px;
+    margin: 0 2px;
+    font-family: var(--font-display);
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--text-primary);
+    background: #1a2f4d;
+    border: 1px solid #6e92bd;
+    border-bottom-width: 2px;
+}
+
+.pause-audio-group {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    background: rgba(8, 17, 32, 0.78);
+    border: 1px solid rgba(126, 158, 196, 0.25);
+}
+
+.pause-settings-tools {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.pause-controls-mini {
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+
+.pause-settings-footer {
+    display: grid;
+    grid-template-columns: 0.85fr 1.15fr;
+    gap: 10px;
+    margin-top: 2px;
+}
+.pause-settings-footer .arcade-btn {
+    width: 100%;
 }
 
 /* Interactive Match Result Overlay */
@@ -2271,9 +2448,21 @@ button.bevel-plate > .plate-inner,
         display: flex;
     }
     .gameplay-screen.active {
-        display: block;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: stretch;
+        width: 100%;
+        min-height: 620px;
+        aspect-ratio: auto;
+        padding: 44px 0 56px;
+    }
+    #battleCanvas {
+        position: relative;
+        inset: auto;
+        width: 100%;
+        height: auto;
         aspect-ratio: 16 / 9;
-        min-height: 360px;
     }
 
     .main-screen {
@@ -2431,6 +2620,19 @@ button.bevel-plate > .plate-inner,
         font-size: 10px;
     }
     .result-hp-compare { grid-template-columns: 1fr; }
+    .pause-overlay { padding: 10px; }
+    .pause-card { width: 100%; max-width: 356px; --cut-md: 12px; }
+    .pause-card > .plate-inner.pause-card-inner { padding: 16px 14px; gap: 11px; }
+    .pause-header h2 { font-size: 18px; }
+    .pause-stage-pill { font-size: 10px; }
+    .pause-card .arcade-btn.btn-lg .btn-face { padding: 10px 14px; font-size: 12.5px; }
+    .pause-card .arcade-btn.btn-md .btn-face { padding: 9px 10px; font-size: 11px; gap: 5px; }
+    .pause-action-grid { grid-template-columns: 1fr 1fr; gap: 7px; }
+    .pause-settings-footer { grid-template-columns: 1fr 1fr; gap: 8px; }
+    .pause-settings-tools { justify-content: center; text-align: center; }
+    .pause-audio-group { padding: 12px; gap: 12px; }
+    .battle-controls { top: 8px; right: 8px; gap: 4px; }
+    .battle-controls .arcade-btn.btn-xs .btn-face { padding: 5px 9px; font-size: 9.5px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

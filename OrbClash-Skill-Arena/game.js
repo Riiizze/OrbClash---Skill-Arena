@@ -48,8 +48,13 @@ function showScreen(target) {
     function activateTargetScreen() {
         document.querySelectorAll(".screen").forEach(item => item.classList.remove("active"));
         screen.classList.add("active");
-        if (screen.id !== "gameplayMenu" && typeof hideBattleResultOverlay === "function") {
-            hideBattleResultOverlay();
+        if (screen.id !== "gameplayMenu") {
+            if (typeof setBattlePaused === "function" && battle?.paused) {
+                setBattlePaused(false, "menu", { silent: true });
+            }
+            if (typeof hideBattleResultOverlay === "function") {
+                hideBattleResultOverlay();
+            }
         }
         if (screen.id === "mainMenu" && typeof updateMainMenuShowcase === "function") {
             updateMainMenuShowcase();
@@ -123,6 +128,7 @@ function createMusicEngine() {
     let savedVolume = getInitialMusicVolume();
     let activeMode = null;
     let fadeTimer = null;
+    let duckFactor = 1;
 
     // HTMLAudioElement streams large MP3 BGMs immediately without decode delay
     // and works cleanly on both HTTP/Live Server and local file:// opens.
@@ -154,7 +160,7 @@ function createMusicEngine() {
     }
 
     function targetAudioVolume() {
-        return clamp((savedVolume / 100) * BGM_GAIN_SCALE, 0, 1);
+        return clamp((savedVolume / 100) * BGM_GAIN_SCALE * duckFactor, 0, 1);
     }
 
     function ensureTrack(mode) {
@@ -395,7 +401,17 @@ function createMusicEngine() {
                 activeAudio.volume = targetAudioVolume();
             }
             if (masterGain && context) {
-                masterGain.gain.setTargetAtTime((savedVolume / 100) * 0.55, context.currentTime, 0.06);
+                masterGain.gain.setTargetAtTime((savedVolume / 100) * 0.55 * duckFactor, context.currentTime, 0.06);
+            }
+        },
+        setDucked(ducked) {
+            duckFactor = ducked ? 0.45 : 1;
+            const activeAudio = tracks[activeMode || currentMode];
+            if (activeAudio && !activeAudio.paused && !fadeTimer) {
+                activeAudio.volume = targetAudioVolume();
+            }
+            if (masterGain && context) {
+                masterGain.gain.setTargetAtTime((savedVolume / 100) * 0.55 * duckFactor, context.currentTime, 0.08);
             }
         }
     };
@@ -521,9 +537,13 @@ function createSfxEngine() {
         const source = context.createBufferSource();
         const gainNode = context.createGain();
         source.buffer = buffer;
+        if (options.rate && Number.isFinite(options.rate)) {
+            source.playbackRate.value = clamp(options.rate, 0.5, 2.0);
+        }
 
         const now = context.currentTime;
-        const duration = Math.min(buffer.duration, clip.maxDuration || buffer.duration);
+        const rate = source.playbackRate.value || 1;
+        const duration = Math.min(buffer.duration / rate, clip.maxDuration || buffer.duration);
         const fadeOut = Math.min(clip.fadeOut || 0.12, duration * 0.45);
         const peakGain = clamp(clip.gain * volumeScale, 0.01, 1.15);
 
@@ -667,6 +687,61 @@ function createSfxEngine() {
                 [392.0, 349.23, 293.66].forEach((hz, idx) => {
                     playTone(hz, hz * 0.94, 0.26, 0.24, "sawtooth", idx * 0.13);
                 });
+                break;
+            }
+            case "hitImpact": {
+                if (!canTrigger("hitImpact", 0.07)) return;
+                const heavy = !!options.heavy;
+                const clashWin = !!options.clashWin;
+                const playerHit = !!options.playerHit;
+                const intensity = clamp(options.intensity ?? (heavy ? 0.9 : 0.6), 0.35, 1.0);
+                // 1. Instant sub-bass impact thump
+                playTone(heavy ? 185 : 158, 44, heavy ? 0.18 : 0.13, 0.34 * intensity, "sine");
+                // 2. Crisp zero-latency transient crack
+                playNoiseBurst(heavy ? 0.095 : 0.065, 0.28 * intensity, "bandpass", heavy ? 2500 : 1950, 560, 1.3);
+                // 3. Metallic orb collision clink
+                playTone(580 + randomBetween(-35, 35), 290, 0.09, 0.16 * intensity, "triangle");
+                // 4. Heavy / damage crunch bite
+                if (heavy || playerHit) {
+                    playTone(playerHit ? 225 : 275, 86, 0.12, 0.18 * intensity, "sawtooth", 0.008);
+                }
+                // 5. Clash Boost dominance power surge harmonic
+                if (clashWin) {
+                    playTone(740, 1110, 0.14, 0.2, "triangle", 0.01);
+                    playTone(1110, 1480, 0.16, 0.14, "sine", 0.03);
+                }
+                break;
+            }
+            case "hitDamage": {
+                if (!canTrigger("hitDamage", 0.08)) return;
+                const heavy = !!options.heavy;
+                playTone(heavy ? 210 : 250, 88, 0.11, heavy ? 0.24 : 0.18, "sawtooth");
+                playNoiseBurst(0.06, 0.18, "bandpass", 1600, 480, 1.4);
+                break;
+            }
+            case "ballTap": {
+                if (!canTrigger("ballTap", 0.09)) return;
+                playTone(820 + randomBetween(-50, 50), 460, 0.055, 0.12, "triangle");
+                playNoiseBurst(0.035, 0.08, "highpass", 2200, 1400, 1.2);
+                break;
+            }
+            case "shieldBlock": {
+                if (!canTrigger("shieldBlock", 0.1)) return;
+                playTone(880, 1320, 0.12, 0.2, "sine");
+                playTone(1320, 1020, 0.15, 0.14, "triangle", 0.02);
+                playNoiseBurst(0.05, 0.1, "highpass", 3200, 1800, 1.8);
+                break;
+            }
+            case "pauseOpen": {
+                if (!canTrigger("pauseOpen", 0.08)) return;
+                playTone(520, 390, 0.09, 0.16, "triangle");
+                playTone(390, 310, 0.1, 0.12, "sine", 0.045);
+                break;
+            }
+            case "pauseClose": {
+                if (!canTrigger("pauseClose", 0.08)) return;
+                playTone(390, 520, 0.08, 0.15, "triangle");
+                playTone(520, 680, 0.1, 0.14, "sine", 0.045);
                 break;
             }
         }
@@ -1246,11 +1321,17 @@ const sfxValue = document.getElementById("sfxValue");
 const musicMuteBtn = document.getElementById("musicMuteBtn");
 const sfxMuteBtn = document.getElementById("sfxMuteBtn");
 const testSfxBtn = document.getElementById("testSfxBtn");
+
+const pauseMusicSlider = document.getElementById("pauseMusicSlider");
+const pauseSfxSlider = document.getElementById("pauseSfxSlider");
+const pauseMusicValue = document.getElementById("pauseMusicValue");
+const pauseSfxValue = document.getElementById("pauseSfxValue");
+const pauseMusicMuteBtn = document.getElementById("pauseMusicMuteBtn");
+const pauseSfxMuteBtn = document.getElementById("pauseSfxMuteBtn");
+const pauseTestHitBtn = document.getElementById("pauseTestHitBtn");
+
 let lastNonZeroMusic = getSavedVolume("orbclashMusic", 70) || 70;
 let lastNonZeroSfx = getSavedVolume("orbclashSFX", 80) || 80;
-
-musicSlider.value = getSavedVolume("orbclashMusic", 70);
-sfxSlider.value = getSavedVolume("orbclashSFX", 80);
 
 function syncMuteButton(btn, volume) {
     if (!btn) return;
@@ -1260,49 +1341,76 @@ function syncMuteButton(btn, volume) {
     if (useEl) useEl.setAttribute("href", muted ? "#ic-mute" : "#ic-volume");
 }
 
-function updateMusic() {
-    const val = Number(musicSlider.value);
+function applyMusicVolume(rawVal, previewFull = false) {
+    const val = clamp(Math.round(Number(rawVal) || 0), 0, 100);
     if (val > 0) lastNonZeroMusic = val;
-    musicValue.textContent = `${val}%`;
-    musicSlider.style.setProperty("--slider-pct", `${val}%`);
+    [musicSlider, pauseMusicSlider].forEach(slider => {
+        if (!slider) return;
+        slider.value = val;
+        slider.style.setProperty("--slider-pct", `${val}%`);
+    });
+    [musicValue, pauseMusicValue].forEach(el => { if (el) el.textContent = `${val}%`; });
+    [musicMuteBtn, pauseMusicMuteBtn].forEach(btn => syncMuteButton(btn, val));
     localStorage.setItem("orbclashMusic", val);
+    if (previewFull) musicEngine.setDucked(false);
     musicEngine.setVolume(val);
-    syncMuteButton(musicMuteBtn, val);
 }
-function updateSFX() {
-    const val = Number(sfxSlider.value);
+
+function applySfxVolume(rawVal) {
+    const val = clamp(Math.round(Number(rawVal) || 0), 0, 100);
     if (val > 0) lastNonZeroSfx = val;
-    sfxValue.textContent = `${val}%`;
-    sfxSlider.style.setProperty("--slider-pct", `${val}%`);
+    [sfxSlider, pauseSfxSlider].forEach(slider => {
+        if (!slider) return;
+        slider.value = val;
+        slider.style.setProperty("--slider-pct", `${val}%`);
+    });
+    [sfxValue, pauseSfxValue].forEach(el => { if (el) el.textContent = `${val}%`; });
+    [sfxMuteBtn, pauseSfxMuteBtn].forEach(btn => syncMuteButton(btn, val));
     localStorage.setItem("orbclashSFX", val);
     sfxEngine.setVolume(val);
-    syncMuteButton(sfxMuteBtn, val);
 }
+
+function updateMusic() { applyMusicVolume(musicSlider.value, false); }
+function updateSFX() { applySfxVolume(sfxSlider.value); }
 
 musicSlider.addEventListener("input", updateMusic);
 sfxSlider.addEventListener("input", updateSFX);
+if (pauseMusicSlider) pauseMusicSlider.addEventListener("input", () => applyMusicVolume(pauseMusicSlider.value, true));
+if (pauseSfxSlider) pauseSfxSlider.addEventListener("input", () => applySfxVolume(pauseSfxSlider.value));
 
-if (musicMuteBtn) {
-    musicMuteBtn.addEventListener("click", () => {
-        musicSlider.value = Number(musicSlider.value) > 0 ? 0 : lastNonZeroMusic;
-        updateMusic();
+[musicMuteBtn, pauseMusicMuteBtn].forEach(btn => {
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+        const nextVal = Number(musicSlider.value) > 0 ? 0 : lastNonZeroMusic;
+        applyMusicVolume(nextVal, btn === pauseMusicMuteBtn);
         sfxEngine.play("buttonClick");
     });
-}
-if (sfxMuteBtn) {
-    sfxMuteBtn.addEventListener("click", () => {
-        sfxSlider.value = Number(sfxSlider.value) > 0 ? 0 : lastNonZeroSfx;
-        updateSFX();
-        if (Number(sfxSlider.value) > 0) sfxEngine.play("buttonClick");
+});
+[sfxMuteBtn, pauseSfxMuteBtn].forEach(btn => {
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+        const nextVal = Number(sfxSlider.value) > 0 ? 0 : lastNonZeroSfx;
+        applySfxVolume(nextVal);
+        if (nextVal > 0) sfxEngine.play("buttonClick");
     });
-}
+});
 if (testSfxBtn) {
     testSfxBtn.addEventListener("click", () => {
-        sfxEngine.play("buttonConfirm");
+        sfxEngine.play("ballClash", { volume: 0.95, rate: 1.0 });
+        sfxEngine.play("hitImpact", { heavy: true, intensity: 0.85, playerHit: false });
         shopToast(`Efek suara diuji pada volume ${sfxSlider.value}%.`);
     });
 }
-updateMusic(); updateSFX();
+if (pauseTestHitBtn) {
+    pauseTestHitBtn.addEventListener("click", () => {
+        sfxEngine.play("ballClash", { volume: 1.05, rate: 0.96 });
+        sfxEngine.play("hitImpact", { heavy: true, clashWin: false, intensity: 0.92, playerHit: true });
+        shopToast(`SFX Tabrakan diuji (${sfxSlider.value}%).`);
+    });
+}
+
+applyMusicVolume(getSavedVolume("orbclashMusic", 70), false);
+applySfxVolume(getSavedVolume("orbclashSFX", 80));
 
 /* =========================================================
    6. MENU BACKGROUND ANIMATION — ORBITAL ARENA DECK
@@ -1490,7 +1598,7 @@ const playerBall = makeBall("PLAYER", 260, 310, 300, "#22A9FF");
 const aiBall = makeBall("NORMAL AI", 700, 310, 250, "#FF4B62");
 
 const battle = {
-    active: false, phase: "aim", aimAngle: 0, aimTimer: 30, elapsed: 0, maxTime: 60,
+    active: false, paused: false, pauseTab: "menu", phase: "aim", aimAngle: 0, aimTimer: 30, elapsed: 0, maxTime: 60,
     suddenDeath: false, collisionCooldown: 0, resultText: "", resultDetail: "", reward: 0,
     stage: 1, round: 1, playerRoundWins: 0, aiRoundWins: 0, rewardGiven: false,
     lastPowerMessage: "", itemSpawnTimer: 4, arenaItems: [], stageObstacles: [],
@@ -1536,12 +1644,14 @@ function startStage(stageNumber) {
     battle.rewardGiven = false;
     battle.reward = 0;
     battle.active = true;
+    setBattlePaused(false, "menu", { silent: true });
     hideBattleResultOverlay();
     startBattleRound();
     showScreen("gameplayMenu");
 }
 
 function startBattleRound() {
+    setBattlePaused(false, "menu", { silent: true });
     hideBattleResultOverlay();
     applyBallConfig(playerBall, saveData.equipped, false);
     const aiId = getStageAI(battle.stage, battle.round);
@@ -2355,7 +2465,7 @@ function updatePowerUpItems(dt) {
 }
 
 function activatePowerUp(ball, id) {
-    if (!ball || !POWERUPS[id] || ball.inventory[id] <= 0 || !battle.active || battle.phase !== "battle" || ball.effects[id] > 0) return false;
+    if (!ball || !POWERUPS[id] || ball.inventory[id] <= 0 || !battle.active || battle.paused || battle.phase !== "battle" || ball.effects[id] > 0) return false;
     ball.inventory[id]--;
     const definition = POWERUPS[id];
     if (id === "clash" && ball.effects.clash <= 0) {
@@ -2399,7 +2509,7 @@ function updatePowerupHUD() {
         count.textContent = playerBall.inventory[id] || 0;
         const remaining = playerBall.effects[id] || 0;
         timer.textContent = remaining > 0 ? `${remaining.toFixed(1)}s` : "READY";
-        button.disabled = playerBall.inventory[id] <= 0 || battle.phase !== "battle";
+        button.disabled = battle.paused || playerBall.inventory[id] <= 0 || battle.phase !== "battle";
         button.classList.toggle("active", remaining > 0);
     });
 }
@@ -2409,7 +2519,37 @@ POWERUP_IDS.forEach((id, index) => {
 });
 window.addEventListener("keydown", event => {
     if (event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (/INPUT|TEXTAREA|SELECT/.test(event.target?.tagName || "")) return;
+    const isInput = /INPUT|TEXTAREA|SELECT/.test(event.target?.tagName || "");
+
+    if (event.key === "Escape") {
+        const exitModal = document.getElementById("exitModal");
+        if (exitModal && !exitModal.classList.contains("hidden")) {
+            event.preventDefault();
+            exitModal.classList.add("hidden");
+            sfxEngine.play("buttonClick");
+            return;
+        }
+        if (battle.active && (battle.phase === "aim" || battle.phase === "battle")) {
+            event.preventDefault();
+            if (battle.paused && battle.pauseTab === "settings") {
+                setPauseTab("menu");
+                sfxEngine.play("buttonClick");
+            } else {
+                setBattlePaused(!battle.paused, "menu");
+            }
+            return;
+        }
+    }
+
+    if (isInput) return;
+
+    if ((event.key === "p" || event.key === "P") && battle.active && (battle.phase === "aim" || battle.phase === "battle")) {
+        event.preventDefault();
+        setBattlePaused(!battle.paused, "menu");
+        return;
+    }
+
+    if (battle.paused) return;
     const map = { "1": "shield", "2": "clash", "3": "phase" };
     if (map[event.key]) { event.preventDefault(); activatePowerUp(playerBall, map[event.key]); }
 });
@@ -2487,13 +2627,13 @@ function updateAim(event) {
     const pointer = getCanvasPointer(event);
     battle.aimAngle = Math.atan2(pointer.y - playerBall.y, pointer.x - playerBall.x);
 }
-battleCanvas.addEventListener("pointermove", event => { if (battle.active && battle.phase === "aim") updateAim(event); });
+battleCanvas.addEventListener("pointermove", event => { if (battle.active && !battle.paused && battle.phase === "aim") updateAim(event); });
 battleCanvas.addEventListener("pointerdown", event => {
-    if (!battle.active || battle.phase !== "aim") return;
+    if (!battle.active || battle.paused || battle.phase !== "aim") return;
     pointerIsDown = true; battleCanvas.setPointerCapture(event.pointerId); updateAim(event);
 });
 battleCanvas.addEventListener("pointerup", event => {
-    if (!pointerIsDown || battle.phase !== "aim") return;
+    if (!pointerIsDown || battle.paused || battle.phase !== "aim") return;
     pointerIsDown = false; updateAim(event); launchBattle();
 });
 battleCanvas.addEventListener("pointercancel", () => { pointerIsDown = false; });
@@ -2837,7 +2977,10 @@ function applyDamage(target, amount, source = "collision") {
         if (!isDot && target.hitFeedback) {
             target.hitFeedback.shieldFlash = 0.24;
         }
-        if (!isDot && source !== "hazard") sfxEngine.play("shield", { volume: 0.75 });
+        if (!isDot && source !== "hazard") {
+            sfxEngine.play("shield", { volume: 0.75 });
+            sfxEngine.play("shieldBlock");
+        }
         if (!isDot && source !== "collision") {
             spawnFloatingText(target.x, target.y - target.radius - 10, "BLOCKED", { color: "#9be4ff", size: 12.5, vy: -64 });
         }
@@ -2854,6 +2997,7 @@ function applyDamage(target, amount, source = "collision") {
         target.lastDamageOutcome.shieldAbsorbed = absorbed;
         if (!isDot && absorbed > 0) {
             sfxEngine.play("shield", { volume: 0.8 });
+            sfxEngine.play("shieldBlock");
             if (target.hitFeedback) target.hitFeedback.shieldFlash = 0.22;
         }
     }
@@ -2877,6 +3021,7 @@ function applyDamage(target, amount, source = "collision") {
             target.hitFeedback.hpHoldTimer = 0.22;
             if (source !== "collision") {
                 const isPlayer = target === playerBall;
+                sfxEngine.play("hitDamage", { heavy: dealt >= 8 });
                 spawnFloatingText(target.x, target.y - target.radius - 10, `-${Math.round(dealt)}`, {
                     color: isPlayer ? "#ff726b" : "#ffb067",
                     size: dealt >= 8 ? 16 : 14,
@@ -2953,8 +3098,26 @@ function handleBallCollision() {
 
     if (battle.collisionCooldown <= 0) {
         const damage = clamp(Math.round(8 + impactSpeed * .02), 8, 18);
-        sfxEngine.play("ballClash", { impactSpeed });
         const collisionResult = resolveCollisionDamage(damage);
+        const maxDealt = Math.max(collisionResult.damageToPlayer, collisionResult.damageToAI);
+        const clashWin = (collisionResult.playerClash && !collisionResult.aiClash) || (collisionResult.aiClash && !collisionResult.playerClash);
+        const heavyHit = maxDealt >= 14 || clashWin;
+        const intensity = clamp((impactSpeed - 120) / 360 + (heavyHit ? 0.25 : 0), 0.45, 1.0);
+        const pitchRate = clamp(1.1 - intensity * 0.18 + randomBetween(-0.04, 0.04), 0.88, 1.14);
+
+        // Layered collision audio: pitch-varied MP3 clash + instant zero-latency hit punch
+        sfxEngine.play("ballClash", { impactSpeed, volume: 0.85 + intensity * 0.25, rate: pitchRate });
+        if (maxDealt > 0) {
+            sfxEngine.play("hitImpact", {
+                heavy: heavyHit,
+                clashWin,
+                intensity,
+                playerHit: collisionResult.damageToPlayer > 0
+            });
+        } else {
+            sfxEngine.play("shieldBlock");
+        }
+
         spawnClashImpact(contactX, contactY, nx, ny, impactSpeed, collisionResult);
         // Both balls touch at the same instant, so both contact skills can trigger.
         applyCollisionSkills(playerBall, aiBall);
@@ -2962,7 +3125,8 @@ function handleBallCollision() {
         battle.collisionCooldown = .55;
         checkBattleResult();
     } else {
-        // Light ricochet spark when colliding inside damage cooldown
+        // Light ricochet spark & tap sound when colliding inside damage cooldown
+        sfxEngine.play("ballTap");
         spawnImpactShards(contactX, contactY, nx, ny, {
             count: 5,
             colors: ["#ffffff", "#b8e0f0"],
@@ -3041,6 +3205,7 @@ function hideBattleResultOverlay() {
 
 function finishBattle(result, detail, reward = 0) {
     if (battle.phase === "result") return;
+    setBattlePaused(false, "menu", { silent: true });
     battle.phase = "result"; battle.resultText = result; battle.resultDetail = detail; battle.reward = reward;
     if (result === "VICTORY!") {
         const amount = awardStageWin(battle.stage);
@@ -3128,7 +3293,7 @@ function activateSuddenDeath() {
 }
 
 function updateBattle(dt) {
-    if (!battle.active) return;
+    if (!battle.active || battle.paused) return;
     updateBattleVfx(dt);
 
     if (battle.phase === "aim") {
@@ -4043,10 +4208,62 @@ function drawBattle() {
 }
 
 /* =========================================================
-   14. BATTLE BUTTONS AND GAME LOOP
+   14. PAUSE MENU, BATTLE BUTTONS, AND GAME LOOP
 ========================================================= */
+function setPauseTab(tab) {
+    const nextTab = tab === "settings" ? "settings" : "menu";
+    battle.pauseTab = nextTab;
+    const menuPanel = document.getElementById("pausePanelMenu");
+    const settingsPanel = document.getElementById("pausePanelSettings");
+    const tabMenuBtn = document.getElementById("pauseTabMenu");
+    const tabSettingsBtn = document.getElementById("pauseTabSettings");
+
+    if (menuPanel) menuPanel.classList.toggle("hidden", nextTab !== "menu");
+    if (settingsPanel) settingsPanel.classList.toggle("hidden", nextTab !== "settings");
+    if (tabMenuBtn) {
+        tabMenuBtn.classList.toggle("active", nextTab === "menu");
+        tabMenuBtn.setAttribute("aria-selected", String(nextTab === "menu"));
+    }
+    if (tabSettingsBtn) {
+        tabSettingsBtn.classList.toggle("active", nextTab === "settings");
+        tabSettingsBtn.setAttribute("aria-selected", String(nextTab === "settings"));
+    }
+}
+
+function setBattlePaused(paused, tab = "menu", options = {}) {
+    const shouldPause = !!paused && battle.active && (battle.phase === "aim" || battle.phase === "battle");
+    const overlay = document.getElementById("pauseOverlay");
+    const stagePill = document.getElementById("pauseStagePill");
+    const wasPaused = battle.paused;
+
+    battle.paused = shouldPause;
+    if (shouldPause) {
+        pointerIsDown = false;
+        setPauseTab(tab);
+        if (stagePill) {
+            const stageData = STAGES[battle.stage];
+            stagePill.textContent = `STAGE ${String(battle.stage).padStart(2, "0")} · ${stageData?.title || "ARENA"}`;
+        }
+        if (overlay) overlay.classList.remove("hidden");
+        musicEngine.setDucked(true);
+        if (!wasPaused && !options.silent) sfxEngine.play("pauseOpen");
+    } else {
+        if (overlay) overlay.classList.add("hidden");
+        musicEngine.setDucked(false);
+        if (wasPaused && !options.silent) sfxEngine.play("pauseClose");
+    }
+    updatePowerupHUD();
+}
+
+document.addEventListener("visibilitychange", () => {
+    if (document.hidden && battle.active && !battle.paused && (battle.phase === "aim" || battle.phase === "battle")) {
+        setBattlePaused(true, "menu", { silent: true });
+    }
+});
+
 function leaveBattleTo(screenId) {
     sfxEngine.play("buttonClick");
+    setBattlePaused(false, "menu", { silent: true });
     battle.active = false;
     battle.phase = "inactive";
     if (battle.transitionTimer) clearTimeout(battle.transitionTimer);
@@ -4060,6 +4277,43 @@ function leaveBattleTo(screenId) {
     }
     showScreen(screenId);
 }
+
+const pauseBattleBtn = document.getElementById("pauseBattleBtn");
+const pauseTabMenu = document.getElementById("pauseTabMenu");
+const pauseTabSettings = document.getElementById("pauseTabSettings");
+const pauseResumeBtn = document.getElementById("pauseResumeBtn");
+const pauseOpenSettingsBtn = document.getElementById("pauseOpenSettingsBtn");
+const pauseRestartBtn = document.getElementById("pauseRestartBtn");
+const pauseShopBtn = document.getElementById("pauseShopBtn");
+const pauseStoryBtn = document.getElementById("pauseStoryBtn");
+const pauseBackToMenuBtn = document.getElementById("pauseBackToMenuBtn");
+const pauseSettingsResumeBtn = document.getElementById("pauseSettingsResumeBtn");
+
+if (pauseBattleBtn) {
+    pauseBattleBtn.addEventListener("click", () => {
+        if (!battle.active || (battle.phase !== "aim" && battle.phase !== "battle")) return;
+        setBattlePaused(!battle.paused, "menu");
+    });
+}
+if (pauseTabMenu) {
+    pauseTabMenu.addEventListener("click", () => { sfxEngine.play("buttonClick"); setPauseTab("menu"); });
+}
+if (pauseTabSettings) {
+    pauseTabSettings.addEventListener("click", () => { sfxEngine.play("buttonClick"); setPauseTab("settings"); });
+}
+if (pauseResumeBtn) pauseResumeBtn.addEventListener("click", () => setBattlePaused(false));
+if (pauseSettingsResumeBtn) pauseSettingsResumeBtn.addEventListener("click", () => setBattlePaused(false));
+if (pauseOpenSettingsBtn) {
+    pauseOpenSettingsBtn.addEventListener("click", () => { sfxEngine.play("buttonClick"); setPauseTab("settings"); });
+}
+if (pauseBackToMenuBtn) {
+    pauseBackToMenuBtn.addEventListener("click", () => { sfxEngine.play("buttonClick"); setPauseTab("menu"); });
+}
+if (pauseRestartBtn) {
+    pauseRestartBtn.addEventListener("click", () => { sfxEngine.play("buttonClick"); startStage(battle.stage); });
+}
+if (pauseShopBtn) pauseShopBtn.addEventListener("click", () => leaveBattleTo("shopMenu"));
+if (pauseStoryBtn) pauseStoryBtn.addEventListener("click", () => leaveBattleTo("storyMenu"));
 
 document.getElementById("restartBattleBtn").addEventListener("click", () => { sfxEngine.play("buttonClick"); startStage(battle.stage); });
 document.getElementById("leaveBattleBtn").addEventListener("click", () => leaveBattleTo("storyMenu"));
